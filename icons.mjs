@@ -1,5 +1,7 @@
 const paths = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  adjustments: '<path d="M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-6 2v4"/>',
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14m3-10h1m-1 5h1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   export: '<path d="M12 15V3m-4 4 4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/>',

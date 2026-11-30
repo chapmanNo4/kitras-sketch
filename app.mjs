@@ -7,6 +7,7 @@ import { pngWithPaper } from './png.mjs';
 import { listPages, openPage, savePage } from './storage.mjs';
 import { icon } from './icons.mjs';
 import { openPdf, pdfBackground, printablePdf, renderPdfPage } from './pdf.mjs';
+import { colorPicker, penPicker } from './pickers.mjs';
 
 const $ = (id) => document.getElementById(id);
 const event = (id, type, fn) => $(id).addEventListener(type, fn);
@@ -33,14 +34,14 @@ function preference() {
     if (saved.orientation==='portrait') fallback.orientation='portrait';
     if (saved.unit==='cm') fallback.unit='cm';
     const validColor = (color) => typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color);
-    if (Array.isArray(saved.colors)) fallback.colors = saved.colors.filter(validColor).slice(0, 4);
+    if (Array.isArray(saved.colors)) fallback.colors = [...new Set(saved.colors.filter(validColor).map((color) => color.toLowerCase()))];
     for (const name of Object.keys(TOOLS)) {
       const preset = saved.presets?.[name];
       if (preset && validColor(preset.color) && preset.opacity >= .05 && preset.opacity <= 1) {
         const baseline=paperSize({paper:{format:'A4',orientation:'landscape'}});
         const previous=Number.isFinite(preset.size)?Math.round(paperWidthMm(baseline,preset.size)*20)/20:NaN;
         const sizeMm=preset.sizeMm ?? previous;
-        Object.assign(fallback.presets[name],{ color:preset.color,opacity:preset.opacity });
+        Object.assign(fallback.presets[name],{ color:preset.color.toLowerCase(),opacity:preset.opacity });
         if (sizeMm>=.1 && sizeMm<=15) fallback.presets[name].sizeMm=sizeMm;
       }
     }
@@ -49,6 +50,8 @@ function preference() {
 }
 
 const settings = preference();
+const penMenu = penPicker($('pen-menu').closest('.u460'), useTool);
+const colorMenu = colorPicker($('color-box').querySelector('.u479'), useColor, saveColor);
 let history = null;
 let page = null;
 let image = null;
@@ -92,7 +95,6 @@ const precision = precisionOverlay($('stage'), $('ruler-x'), $('ruler-y'), $('gu
 const board = drawingBoard($('stage'), $('base'), $('ink'), $('paper'), {
   state: () => ({ page,image,tool:settings.tool,fingers:settings.fingers,snapAngle:settings.snapAngle,
     eraserMm:settings.eraserMm,lineStyle:settings.lineStyle,preset:settings.presets[settings.tool] ?? settings.presets.pen }),
-  zoom: (amount) => { $('zoom-value').textContent = `${amount}%`; },
   view: (view,w,h) => precision.viewport(view,w,h),
   undo: () => roll('undo'),
   pick: pickPoint,
@@ -131,6 +133,7 @@ function enqueueSave(current) {
       if (page?.id === id) {
         lastSave = 'error';
         saveStatus('error', 'Chưa lưu được bản phác');
+        notice('Chưa lưu được bản phác. Mở Menu để thử lại.');
       }
     }
   });
@@ -210,57 +213,46 @@ function enter(next, save = false) {
 
 function renderTools() {
   $('ink').dataset.tool = settings.tool;
-  for (const button of $('toolrail').querySelectorAll('[data-tool]')) {
+  for (const button of document.querySelectorAll('#toolrail [data-tool], #extra-tools [data-tool]')) {
     const selected=button.dataset.tool==='ruler' ? rulerEnabled :
       button.dataset.tool==='brush' ? Object.hasOwn(TOOLS,settings.tool) : button.dataset.tool===settings.tool;
     button.setAttribute('aria-pressed',selected);
   }
   const shape=settings.tool==='line'||settings.tool==='rectangle';
-  const preset = settings.presets[shape?'pen':settings.lastPen];
+  const preset = activePreset();
   const drawingTool = Object.hasOwn(TOOLS, settings.tool) || shape;
   $('brush-controls').hidden=settings.tool==='eraser';
   $('eraser-controls').hidden=settings.tool!=='eraser';
-  $('brush').value=settings.lastPen;
+  penMenu.sync(settings.lastPen);
   $('eraser-size').value=settings.eraserMm;
   $('eraser-size-value').value=number(settings.eraserMm)+' mm';
-  $('line-style').value=settings.lineStyle;
   $('line-style').hidden=settings.tool!=='pen' && !shape;
-  $('pen-size').value = preset.sizeMm;
+  for (const button of $('line-style').querySelectorAll('[data-line-style]')) {
+    button.setAttribute('aria-pressed', button.dataset.lineStyle === settings.lineStyle);
+  }
   $('pen-opacity').value = Math.round(100 * preset.opacity);
   $('pen-size-value').value = number(preset.sizeMm);
   $('pen-opacity-value').value = `${Math.round(preset.opacity * 100)}%`;
-  $('custom-color').value = preset.color;
-  $('pen-size').disabled = $('pen-size-value').disabled = $('pen-opacity').disabled = !drawingTool;
+  $('pen-minus').disabled = $('pen-plus').disabled = $('pen-size-value').disabled = $('pen-opacity').disabled = !drawingTool;
+  for (const button of document.querySelectorAll('[data-size-mm]')) {
+    button.disabled = !drawingTool;
+    button.setAttribute('aria-pressed', Number(button.dataset.sizeMm) === preset.sizeMm);
+  }
+  const label = settings.tool === 'eraser' ? 'Tùy chỉnh tẩy' : 'Tùy chỉnh bút';
+  $('brush-options').title = label;
+  $('brush-options').setAttribute('aria-label', label);
+  $('brush-box').setAttribute('aria-label', label);
   $('selection-tools').hidden=settings.tool!=='select';
   $('shape-tools').hidden=!shape;
   $('angle-enabled').checked=settings.snapAngle;
   $('angle-control').hidden=settings.tool!=='line';
   $('fingers').checked = settings.fingers;
   $('input-hint').textContent = settings.fingers ? 'Pencil hoặc ngón tay để vẽ · Chạm hai ngón để hoàn tác' : 'Pencil để vẽ · Chạm hai ngón để hoàn tác';
-  const colors = [...new Set([...COLORS, ...settings.colors])];
-  const labels = ['Xanh mực', 'Xanh dương', 'Đỏ gạch', 'Vàng', 'Xanh lá', 'Xám tím'];
-  for (const button of $('swatches').querySelectorAll('.swatch')) {
-    if (!colors.includes(button.dataset.color)) button.remove();
-  }
-  colors.forEach((color, i) => {
-    const palette = $('swatches');
-    let button = Array.from(palette.children).find((candidate) => candidate.dataset.color === color);
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'swatch';
-      button.style.setProperty('--swatch', color);
-      button.dataset.color = color;
-      button.title = labels[i] ?? color;
-      button.setAttribute('aria-label', `Màu ${labels[i] ?? color}`);
-      button.addEventListener('click', () => useColor(color));
-      palette.append(button);
-    }
-    button.setAttribute('aria-pressed', String((drawingTool || settings.tool === 'hatch') && preset.color === color));
-  });
+  syncColors();
 }
 
 function useTool(tool) {
+  closeToolPopover();
   board.cancel();
   if (tool!=='select') board.clearSelection();
   $('snap-status').hidden=true;
@@ -277,11 +269,30 @@ function useTool(tool) {
 }
 
 function useColor(color) {
-  if (!COLORS.includes(color)) settings.colors = [color, ...settings.colors.filter((item) => item !== color)].slice(0, 4);
-  const shape=settings.tool==='line'||settings.tool==='rectangle';
-  settings.presets[shape?'pen':settings.lastPen].color = color;
-  if (settings.tool === 'hatch' || shape) { remember(); renderTools(); }
-  else useTool(settings.lastPen);
+  activePreset().color = color.toLowerCase();
+  renderColorButton();
+  remember();
+}
+
+function saveColor(color) {
+  const value = color.toLowerCase();
+  if (COLORS.includes(value) || settings.colors.includes(value)) return;
+  settings.colors.unshift(value);
+  remember();
+  syncColors();
+}
+
+function renderColorButton() {
+  const color = activePreset().color;
+  const button = $('color-options');
+  button.style.setProperty('--pen-ink', color);
+  button.title = 'Màu bút ' + color.toUpperCase();
+  button.setAttribute('aria-label', button.title);
+}
+
+function syncColors() {
+  renderColorButton();
+  colorMenu.sync(activePreset().color, [...new Set([...COLORS.slice(0, 3), ...settings.colors, ...COLORS.slice(3)])]);
 }
 
 function renderPointPrompt() {
@@ -432,13 +443,15 @@ function selectPane(layers) {
 }
 
 function showInspector(open) {
+  if (open) { closeToolPopover(); penMenu.dismiss(); }
   $('inspector').classList.toggle('is-open', open);
   $('inspector').hidden=!open;
   $('inspector-toggle').setAttribute('aria-expanded', open);
-  $('inspector-toggle').querySelector('span').textContent=open?'Thu gọn':'Bảng bên';
 }
 
 function openMenu() {
+  closeToolPopover();
+  penMenu.dismiss();
   $('resume').hidden=$('title').hidden=!page;
   if (!$('gallery').open) $('gallery').showModal();
   renderGallery();
@@ -544,15 +557,13 @@ async function prepareExport() {
   } catch (error) { notice(error.message); }
 }
 
-function toolButton(tool,label,glyph,action) {
-  const button=layerButton(glyph,label,action,'tool');
+function toolButton(tool,label,glyph,action,showLabel = false) {
+  const button=layerButton(glyph,label,action,showLabel ? 'button outline' : 'button icon rail-button');
   button.dataset.tool = tool;
-  const span = document.createElement('span');
-  span.textContent = label;
-  button.append(span);
+  if (showLabel) button.append(document.createTextNode(label));
   return button;
 }
-const rulerButton=toolButton('ruler','Thước','ruler',()=>setRuler(!rulerEnabled));
+const rulerButton=toolButton('ruler','Thước','ruler',()=>{ closeToolPopover(); setRuler(!rulerEnabled); });
 rulerButton.title='Thước. Chạm đúp thân thước hoặc dùng R để xoay.';
 rulerButton.setAttribute('aria-keyshortcuts','R');
 function setRuler(open) {
@@ -560,18 +571,59 @@ function setRuler(open) {
   rulerButton.setAttribute('aria-pressed',open);
   board.showRuler(open);
 }
-const extras=document.createElement('details');
-extras.className='tool-extras';
-const summary=document.createElement('summary');
-summary.textContent='Thêm';
-const extraTools=document.createElement('div');
 for (const tool of ['select','line','rectangle','hatch','hand']) {
-  extraTools.append(toolButton(tool,toolNames[tool],tool,()=>{useTool(tool);extras.open=false}));
+  $('extra-tools').append(toolButton(tool,toolNames[tool],tool,()=>useTool(tool),true));
 }
-extras.append(summary,extraTools);
-$('toolrail').append(toolButton('brush','Bút','pen',()=>useTool(settings.lastPen)),
-  toolButton('eraser','Tẩy','eraser',()=>useTool('eraser')),rulerButton,extras);
+const moreButton=layerButton('more','Thêm',(e)=>toggleToolPopover(e.currentTarget,e.detail===0),'button icon rail-button');
+moreButton.setAttribute('aria-controls','more-box');
+moreButton.setAttribute('aria-expanded','false');
+$('toolrail').append(toolButton('eraser','Tẩy','eraser',()=>useTool('eraser')),rulerButton,moreButton);
 setRuler(false);
+
+let openToolButton = null;
+function closeToolPopover() {
+  if (!openToolButton) return;
+  const panel = $(openToolButton.getAttribute('aria-controls'));
+  const focus = document.activeElement;
+  if (panel.contains(focus) && focus.matches('input')) focus.blur();
+  panel.hidden = true;
+  openToolButton.setAttribute('aria-expanded', 'false');
+  openToolButton = null;
+}
+
+function placeToolPopover() {
+  if (!openToolButton) return;
+  const content = $(openToolButton.getAttribute('aria-controls'));
+  const workspace = document.querySelector('.workspace-grid').getBoundingClientRect();
+  const top = openToolButton.getBoundingClientRect().top - workspace.top;
+  content.style.top = Math.max(32, Math.min(top, workspace.height - content.offsetHeight - 8)) + 'px';
+}
+
+function toggleToolPopover(button, focusContent) {
+  const wasOpen = openToolButton === button;
+  closeToolPopover();
+  if (wasOpen) return;
+  penMenu.dismiss();
+  const panel = $(button.getAttribute('aria-controls'));
+  panel.hidden = false;
+  openToolButton = button;
+  button.setAttribute('aria-expanded', 'true');
+  placeToolPopover();
+  if (focusContent) {
+    const control = Array.from(panel.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'))
+      .find((item) => !item.closest('[hidden]'));
+    control?.focus({preventScroll:true});
+  }
+}
+
+for (const id of ['brush-options','color-options']) {
+  event(id,'click',(e)=>toggleToolPopover(e.currentTarget,e.detail===0));
+}
+event('pen-menu','click',closeToolPopover);
+addEventListener('resize',placeToolPopover);
+document.addEventListener('pointerdown',(e)=>{
+  if (!e.target.closest('.tool-popover, .drawing-rail button[aria-controls]')) closeToolPopover();
+},{capture:true});
 
 event('recent', 'click', openMenu);
 event('gallery','cancel',(e)=>{if (!page) e.preventDefault()});
@@ -623,13 +675,12 @@ event('name-form', 'submit', (e) => {
 });
 event('undo', 'click', () => roll('undo'));
 event('redo', 'click', () => roll('redo'));
-event('fit', 'click', board.fit);
-event('zoom-in', 'click', () => board.zoom(1.25));
-event('zoom-out', 'click', () => board.zoom(.8));
+event('fit', 'click', () => { closeToolPopover(); board.fit(); });
 event('retry-save', 'click', () => enqueueSave(page));
-event('custom-color', 'change', (e) => useColor(e.target.value));
-event('brush','change',(e)=>useTool(e.target.value));
-event('line-style','change',(e)=>{settings.lineStyle=e.target.value;remember()});
+event('line-style','click',(e)=>{
+  const button = e.target.closest('[data-line-style]');
+  if (button) { settings.lineStyle = button.dataset.lineStyle; remember(); renderTools(); }
+});
 event('eraser-size','input',(e)=>{
   settings.eraserMm=Number(e.target.value);
   $('eraser-size-value').value=number(settings.eraserMm)+' mm';
@@ -637,22 +688,29 @@ event('eraser-size','input',(e)=>{
   remember();
 });
 function activePreset() { return settings.presets[settings.tool==='line'||settings.tool==='rectangle'?'pen':settings.lastPen]; }
-event('pen-size','input',(e)=>{ activePreset().sizeMm=Number(e.target.value); $('pen-size-value').value=number(activePreset().sizeMm); remember(); });
+function setPenSize(mm) {
+  activePreset().sizeMm = Math.round(mm * 100) / 100;
+  remember();
+}
 function setTypedSize(value) {
   const size=value.trim().replace(',','.');
   const mm=/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(size)?Number(size):NaN;
   if (!(mm>=.1 && mm<=15)) return false;
-  activePreset().sizeMm=Math.round(mm*100)/100;
-  $('pen-size').value=activePreset().sizeMm;
-  remember();
+  setPenSize(mm);
   return true;
 }
 event('pen-size-value','input',(e)=>setTypedSize(e.target.value));
 event('pen-size-value','blur',(e)=>{
   if (!setTypedSize(e.target.value)) notice('Nhập cỡ nét từ 0,10 đến 15 mm.');
-  e.target.value=number(activePreset().sizeMm);
+  renderTools();
 });
 event('pen-size-value','keydown',(e)=>{ if (e.key==='Enter') { e.preventDefault(); e.currentTarget.blur(); } });
+for (const [id,step] of [['pen-minus',-.05],['pen-plus',.05]]) {
+  event(id,'click',()=>{ setPenSize(Math.min(15, Math.max(.1, activePreset().sizeMm + step))); renderTools(); });
+}
+for (const button of document.querySelectorAll('[data-size-mm]')) {
+  button.addEventListener('click',()=>{ setPenSize(Number(button.dataset.sizeMm)); renderTools(); });
+}
 event('pen-opacity','input',(e)=>{ activePreset().opacity=Number(e.target.value)/100; $('pen-opacity-value').value=`${e.target.value}%`; remember(); });
 event('angle-enabled','change',(e)=>{ settings.snapAngle=e.target.checked; remember(); });
 event('copy-strokes','click',()=>board.editSelection('copy'));
@@ -862,6 +920,12 @@ event('share-png', 'click', async () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && openToolButton) {
+    const trigger = openToolButton;
+    closeToolPopover();
+    trigger.focus({preventScroll:true});
+    return;
+  }
   if (e.target.matches('input, textarea, select') || document.querySelector('dialog[open]')) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault();
@@ -912,7 +976,12 @@ document.addEventListener('pointerup',protectStorage,{once:true,capture:true});
 
 if ('serviceWorker' in navigator) {
   const startedWithWorker = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (startedWithWorker) $('refresh-app').hidden = false; });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (startedWithWorker) {
+      $('refresh-app').hidden = false;
+      notice('Bản cập nhật đã sẵn sàng. Vào Menu để tải bản mới.');
+    }
+  });
   event('refresh-app','click',async () => { await saveChain; if (lastSave === 'error') notice('Sao lưu bản phác trước khi tải lại.'); else location.reload(); });
   navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => {
     $('offline-state').textContent = 'Sẵn sàng dùng offline';

@@ -425,7 +425,6 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     paper.style.width = `${size.width}px`;
     paper.style.height = `${size.height}px`;
     paper.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
-    hooks.zoom(Math.round(100 * view.scale / initialScale));
     hooks.view(view, width, height);
     draw(true);
   }

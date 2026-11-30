@@ -11,35 +11,67 @@
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./pickers.css">
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
   <div class="app" id="app" aria-busy="true" inert>
-    <header class="topbar">
-      <button class="button recent-trigger" id="recent" type="button" data-icon="menu">Menu</button>
-      <div class="history">
-        <button class="button icon" id="undo" type="button" data-icon="undo" title="Hoàn tác" aria-label="Hoàn tác" disabled></button>
-        <button class="button icon" id="redo" type="button" data-icon="redo" title="Làm lại" aria-label="Làm lại" disabled></button>
-      </div>
-    </header>
-    <div class="commandbar" aria-label="Thuộc tính bút">
-      <div class="brush-controls" id="brush-controls">
-      <select id="brush" aria-label="Loại bút"><option value="pen">Technical</option><option value="pencil">Pencil</option><option value="marker">Marker</option></select>
-      <div class="swatches" id="swatches" role="group" aria-label="Màu bút"></div>
-      <label class="custom-color" title="Chọn màu khác"><span class="visually-hidden">Chọn màu khác</span><input id="custom-color" type="color" value="#253b55"><span data-icon="plus" aria-hidden="true"></span></label>
-      <span class="divider" aria-hidden="true"></span>
-      <div class="range-ctrl"><label for="pen-size">Cỡ nét</label><input id="pen-size" aria-label="Cỡ nét trên giấy (mm)" type="range" min=".1" max="15" step=".01" value=".35"><label class="size-field"><input id="pen-size-value" type="text" inputmode="decimal" aria-label="Nhập cỡ nét (mm)" value="0,35" maxlength="5" autocomplete="off"><span>mm</span></label></div>
-      <details class="pen-options"><summary title="Độ mờ bút">Độ mờ</summary><label class="range-ctrl pen-opacity"><span>Độ mờ</span><input id="pen-opacity" type="range" min="5" max="100" value="100"><output id="pen-opacity-value" for="pen-opacity">100%</output></label></details>
-      <select id="line-style" aria-label="Kiểu nét">
-        <option value="solid">━━ Nét liền</option><option value="center">━ · Nét trục</option>
-        <option value="dot">· · Đứt chấm</option><option value="dash">– – Đứt gạch</option>
-      </select>
-      </div>
-      <label id="eraser-controls" class="eraser-controls" hidden><span>Cỡ tẩy</span><input id="eraser-size" type="range" min="2" max="50" step="1" value="12"><output id="eraser-size-value" for="eraser-size">12 mm</output></label>
-    </div>
-
     <div class="workspace-grid">
-      <nav class="toolrail" aria-label="Công cụ vẽ" id="toolrail"></nav>
+      <aside class="drawing-rail" aria-label="Công cụ vẽ">
+        <button class="button icon rail-button" id="recent" type="button" data-icon="menu" aria-label="Menu" title="Menu"></button>
+        <nav class="toolrail" aria-label="Bút, tẩy và thước" id="toolrail">
+          <!-- Lucian UX/UI Prompt #460 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#460 -->
+          <div class="ux u460">
+            <svg class="u460-defs" aria-hidden="true" focusable="false">
+              <filter id="kitras-pen-goo" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+                <feGaussianBlur in="SourceGraphic" stdDeviation="9" result="b"/>
+                <feColorMatrix in="b" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -11" result="g"/>
+                <feComposite in="SourceGraphic" in2="g" operator="atop"/>
+              </filter>
+              <symbol id="kitras-pen-technical" viewBox="0 0 24 24">
+                <path d="m4 20 2.7-8.2L15 4l5 5-7.8 8.3L4 20Zm0 0 6.8-6.8"/>
+                <circle cx="12" cy="12" r="1.2"/>
+              </symbol>
+              <symbol id="kitras-pen-pencil" viewBox="0 0 24 24">
+                <path d="m4 20 1.1-5.3L16 3.8a1.6 1.6 0 0 1 2.3 0l1.9 1.9a1.6 1.6 0 0 1 0 2.3L9.3 18.9 4 20ZM14 6l4 4m-13 4.7 4.3 4.2"/>
+              </symbol>
+              <symbol id="kitras-pen-marker" viewBox="0 0 24 24">
+                <path d="m5 12 8.7-8.7 6 6L11 18H7l-2-2v-4Zm6-6 6 6m-12 3-2 4v2h2l4-3"/>
+              </symbol>
+            </svg>
+            <button type="button" class="u460-fab" id="pen-menu" data-tool="brush" data-brush="pen"
+                    aria-label="Chọn bút Technical" title="Chọn bút Technical" aria-expanded="false" aria-pressed="true" aria-controls="pen-choices">
+              <svg class="u460-current" viewBox="0 0 24 24" aria-hidden="true"><use href="#kitras-pen-technical"/></svg>
+              <svg class="u460-toggle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <div class="u460-st">
+              <div class="u460-sh" aria-hidden="true">
+                <div class="u460-goo">
+                  <i class="u460-bb" style="--u460-i:0"></i>
+                  <i class="u460-bb" style="--u460-i:1"></i>
+                  <i class="u460-bb" style="--u460-i:2"></i>
+                  <i class="u460-bb is-fab"></i>
+                </div>
+              </div>
+              <div class="u460-ic" id="pen-choices" role="group" aria-label="Loại bút" aria-hidden="true">
+                <button type="button" class="u460-a" data-pen="pen" style="--u460-i:0" aria-label="Technical" title="Technical" aria-pressed="true" tabindex="-1">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#kitras-pen-technical"/></svg>
+                </button>
+                <button type="button" class="u460-a" data-pen="pencil" style="--u460-i:1" aria-label="Pencil" title="Pencil" aria-pressed="false" tabindex="-1">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#kitras-pen-pencil"/></svg>
+                </button>
+                <button type="button" class="u460-a" data-pen="marker" style="--u460-i:2" aria-label="Marker" title="Marker" aria-pressed="false" tabindex="-1">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#kitras-pen-marker"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </nav>
+        <button class="button icon rail-button" id="color-options" type="button" aria-label="Màu bút" aria-controls="color-box" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="var(--pen-ink)" stroke="var(--muted)" stroke-width="1"/></svg>
+        </button>
+        <button class="button icon rail-button" id="brush-options" type="button" data-icon="adjustments" aria-label="Tùy chỉnh bút" aria-controls="brush-box" aria-expanded="false" title="Tùy chỉnh bút"></button>
+      </aside>
       <main class="stage" id="stage" aria-label="Khung vẽ">
         <div class="paper" id="paper" aria-hidden="true"></div>
         <canvas id="base" aria-hidden="true"></canvas>
@@ -61,15 +93,60 @@
           <label class="angle-control" id="angle-control"><input type="checkbox" id="angle-enabled" checked> Bắt góc 45°</label>
           <span id="snap-status" aria-live="polite" hidden></span>
         </div>
-        <div class="viewport-controls" aria-label="Góc nhìn">
-          <button class="button icon" id="zoom-out" type="button" data-icon="minus" aria-label="Thu nhỏ" title="Thu nhỏ"></button>
-          <output id="zoom-value" aria-label="Mức zoom">100%</output>
-          <button class="button icon" id="zoom-in" type="button" data-icon="plus" aria-label="Phóng to" title="Phóng to"></button>
-          <span class="divider" aria-hidden="true"></span>
-          <button class="button icon" id="fit" type="button" data-icon="fit" aria-label="Vừa trang" title="Vừa trang"></button>
-        </div>
       </main>
-      <button class="button inspector-toggle" id="inspector-toggle" type="button" data-icon="panel" aria-controls="inspector" aria-expanded="false"><span>Bảng bên</span></button>
+      <aside class="actions-rail" aria-label="Lịch sử và bảng bên">
+        <button class="button icon rail-button" id="undo" type="button" data-icon="undo" title="Hoàn tác" aria-label="Hoàn tác" disabled></button>
+        <button class="button icon rail-button" id="redo" type="button" data-icon="redo" title="Làm lại" aria-label="Làm lại" disabled></button>
+        <button class="button icon rail-button" id="inspector-toggle" type="button" data-icon="panel" aria-label="Bảng bên" title="Bảng bên" aria-controls="inspector" aria-expanded="false"></button>
+      </aside>
+      <div class="tool-popover" id="more-box" role="group" aria-label="Công cụ khác" hidden>
+        <div id="extra-tools"></div>
+        <button class="button outline" id="fit" type="button" data-icon="fit">Vừa trang</button>
+      </div>
+      <div class="tool-popover" id="brush-box" role="group" aria-label="Tùy chỉnh bút" hidden>
+        <div class="brush-controls" id="brush-controls">
+          <label class="tool-label" for="pen-size-value">Cỡ nét (mm)</label>
+          <div class="size-step">
+            <button class="button outline" id="pen-minus" type="button" data-icon="minus" aria-label="Giảm cỡ nét"></button>
+            <input id="pen-size-value" type="text" inputmode="decimal" value="0,35" maxlength="5" autocomplete="off">
+            <button class="button outline" id="pen-plus" type="button" data-icon="plus" aria-label="Tăng cỡ nét"></button>
+          </div>
+          <div class="size-presets" role="group" aria-label="Cỡ nét có sẵn">
+            <button class="button outline" type="button" data-size-mm=".25">0,25</button>
+            <button class="button outline" type="button" data-size-mm=".35">0,35</button>
+            <button class="button outline" type="button" data-size-mm=".50">0,50</button>
+          </div>
+          <div class="line-samples" id="line-style" role="group" aria-label="Kiểu nét">
+            <button class="button outline" type="button" data-line-style="solid" aria-label="Nét liền" title="Nét liền" aria-pressed="false"><svg viewBox="0 0 56 16" aria-hidden="true"><path d="M5 8h46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+            <button class="button outline" type="button" data-line-style="center" aria-label="Nét trục" title="Nét trục" aria-pressed="false"><svg viewBox="0 0 56 16" aria-hidden="true"><path d="M5 8h46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="12 2.5 0 2.5"/></svg></button>
+            <button class="button outline" type="button" data-line-style="dot" aria-label="Đứt chấm" title="Đứt chấm" aria-pressed="false"><svg viewBox="0 0 56 16" aria-hidden="true"><path d="M5 8h46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="0 4"/></svg></button>
+            <button class="button outline" type="button" data-line-style="dash" aria-label="Đứt gạch" title="Đứt gạch" aria-pressed="false"><svg viewBox="0 0 56 16" aria-hidden="true"><path d="M5 8h46" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5.5 3.3"/></svg></button>
+          </div>
+          <label class="panel-range"><span>Độ mờ</span><output id="pen-opacity-value" for="pen-opacity">100%</output><input id="pen-opacity" type="range" min="5" max="100" value="100"></label>
+        </div>
+        <label id="eraser-controls" class="panel-range" hidden><span>Cỡ tẩy</span><output id="eraser-size-value" for="eraser-size">12 mm</output><input id="eraser-size" type="range" min="2" max="50" step="1" value="12"></label>
+      </div>
+      <div class="tool-popover" id="color-box" role="group" aria-label="Màu bút" hidden>
+        <!-- Lucian UX/UI Prompt #479 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#479 -->
+        <div class="ux u479">
+          <section class="u479-c">
+            <div class="u479-sv"><span class="u479-h" role="slider" tabindex="0" aria-label="Độ bão hòa và độ sáng" aria-valuemin="0" aria-valuemax="100"></span></div>
+            <div class="u479-hue"><span class="u479-h" role="slider" tabindex="0" aria-label="Sắc độ" aria-valuemin="0" aria-valuemax="360"></span></div>
+            <div class="u479-row">
+              <span class="u479-pv" role="img" aria-label="Mẫu màu">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16c5-10 13-10 18-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </span>
+              <label class="u479-hx"><span aria-hidden="true">#</span><input type="text" maxlength="7" spellcheck="false" autocomplete="off" autocapitalize="characters" aria-label="Mã màu HEX"></label>
+              <ul class="u479-sws u479-quick" aria-label="Màu dùng nhanh"></ul>
+            </div>
+            <div class="u479-actions">
+              <ul class="u479-sws u479-saved" aria-label="Các màu khác và màu đã lưu"></ul>
+              <button type="button" class="button outline u479-save">Lưu màu</button>
+              <span class="u479-status" role="status"></span>
+            </div>
+          </section>
+        </div>
+      </div>
       <aside class="inspector" id="inspector" aria-label="Thiết lập bản phác" hidden>
         <div class="inspector-tabs" role="group" aria-label="Thiết lập">
           <button type="button" id="tab-page" data-icon="page" aria-pressed="true">Trang</button>
@@ -121,11 +198,6 @@
       </aside>
     </div>
 
-    <footer class="statusbar">
-      <div class="status-item"><span class="status-dot" id="save-dot" aria-hidden="true"></span><span id="save-status" role="status">Đang mở bộ nhớ</span><button class="text-button" id="retry-save" type="button" hidden>Thử lưu lại</button></div>
-      <span id="input-hint" class="input-hint">Pencil để vẽ · Chạm hai ngón để hoàn tác</span>
-      <div class="footer-trail"><button class="text-button" id="refresh-app" type="button" hidden>Tải bản mới</button><span class="version">v0.4</span><span class="offline-state" id="offline-state">Đang chuẩn bị offline</span></div>
-    </footer>
   </div>
 
   <dialog id="gallery" aria-labelledby="gallery-heading">
@@ -148,6 +220,11 @@
           <div class="panel-rule"></div>
           <label class="toggle-row"><span>Vẽ bằng ngón tay</span><input id="fingers" type="checkbox"></label>
           <button class="button outline" id="protect-storage" type="button" data-icon="lock">Giữ dữ liệu lâu dài</button>
+          <div class="menu-status">
+            <div class="status-item"><span class="status-dot" id="save-dot" aria-hidden="true"></span><span id="save-status" role="status">Đang mở bộ nhớ</span><button class="text-button" id="retry-save" type="button" hidden>Thử lưu lại</button></div>
+            <div class="footer-trail"><span class="version">v0.4.1</span><span id="offline-state">Đang chuẩn bị offline</span><button class="text-button" id="refresh-app" type="button" hidden>Tải bản mới</button></div>
+            <span id="input-hint">Pencil để vẽ · Chạm hai ngón để hoàn tác</span>
+          </div>
         </div>
       </section>
     </div>

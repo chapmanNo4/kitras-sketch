@@ -1,8 +1,8 @@
-const CACHE = 'kitras-sketch-359ea32f5f1db1';
+const CACHE = 'kitras-sketch-6e4f639faa5d55';
 const shell = [
   './index.html', './style.css', './app.mjs', './model.mjs', './canvas.mjs', './storage.mjs',
   './sample.mjs', './icons.mjs', './precision.mjs', './hatch.mjs', './editing.mjs', './png.mjs',
-  './pdf.mjs', './ruler.mjs',
+  './pdf.mjs', './ruler.mjs', './pickers.mjs', './pickers.css',
   './manifest.webmanifest', './icon-192.png', './icon-512.png',
   // PDF_ASSETS_BEGIN
   "./pdfjs/LICENSE",

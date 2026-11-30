@@ -11,6 +11,7 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
   let picks = [];
   let moving;
   let handles = [];
+  let selectedGuide;
 
   function paintRuler(canvas, axis) {
     const density = Math.min(2, window.devicePixelRatio || 1);
@@ -83,6 +84,16 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
       project(handle, guide);
       if (moving?.guide?.id === guide.id) line.hidden = true;
     }
+    const selected = handles.find(({ guide }) => guide.id === selectedGuide);
+    removeButton.hidden = !selected || selected.handle.hidden || !!moving;
+    if (selected && !removeButton.hidden) {
+      const { axis, value } = selected.guide;
+      const at = view[axis] + value * view.scale;
+      const x = axis === 'x' ? clamp(at + 9, THICKNESS + 6, width - removeButton.offsetWidth - 6) : THICKNESS + 8;
+      const y = axis === 'y' ? clamp(at - 17, THICKNESS + 6, height - removeButton.offsetHeight - 6) : THICKNESS + 8;
+      removeButton.style.left = x + 'px';
+      removeButton.style.top = y + 'px';
+    }
     ghost.hidden = !moving;
     if (moving) {
       ghost.className = `guide-line guide-${moving.axis} dragging`;
@@ -104,7 +115,13 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
       if (canceled) return;
       const where = local(e);
       if (!guide && (where.x < THICKNESS || where.y < THICKNESS)) return;
-      if (Math.hypot(where.x-origin.x,where.y-origin.y) < 3) return;
+      if (Math.hypot(where.x-origin.x,where.y-origin.y) < 3) {
+        if (guide) {
+          selectedGuide = guide.id;
+          positionGuides();
+        }
+        return;
+      }
       const size = paperSize(page);
       const raw = toPage(where,view)[axis];
       const max = axis === 'x' ? size.width : size.height;
@@ -124,7 +141,26 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
   watch(vertical);
   const ghost = document.createElement('div');
   ghost.hidden = true;
-  guides.append(ghost);
+  const removeButton = document.createElement('button');
+  removeButton.type = 'button';
+  removeButton.className = 'guide-remove';
+  removeButton.textContent = 'Xóa';
+  removeButton.setAttribute('aria-label','Xóa đường gióng đã chọn');
+  removeButton.hidden = true;
+  function removeGuide(id) {
+    selectedGuide = undefined;
+    commit(page.guides.filter((guide) => guide.id !== id));
+  }
+  removeButton.addEventListener('click', () => {
+    if (selectedGuide) removeGuide(selectedGuide);
+  });
+  stage.addEventListener('pointerdown', (event) => {
+    if (selectedGuide && !event.target.closest('.guide-handle, .guide-remove')) {
+      selectedGuide = undefined;
+      positionGuides();
+    }
+  }, { capture:true });
+  guides.append(ghost,removeButton);
 
   function renderGuides() {
     for (const { line,handle } of handles) { line.remove(); handle.remove(); }
@@ -134,12 +170,16 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
       const handle = document.createElement('button');
       handle.className = `guide-handle guide-${guide.axis}`;
       handle.type = 'button';
-      handle.title = 'Kéo để di chuyển, bấm đúp để xóa';
+      handle.title = 'Chạm để chọn, kéo để di chuyển';
       handle.setAttribute('aria-label', `Đường căn ${guide.axis === 'x' ? 'dọc' : 'ngang'}`);
       handle.addEventListener('pointerdown',(e) => start(e,guide.axis,guide));
-      const remove = () => commit(page.guides.filter((item) => item.id !== guide.id));
-      handle.addEventListener('dblclick',remove);
-      handle.addEventListener('keydown',(e) => { if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(); } });
+      handle.addEventListener('click',(e) => {
+        if (e.detail !== 0) return;
+        selectedGuide = guide.id;
+        positionGuides();
+      });
+      handle.addEventListener('dblclick',() => removeGuide(guide.id));
+      handle.addEventListener('keydown',(e) => { if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeGuide(guide.id); } });
       watch(handle);
       guides.append(line,handle);
       return { line,handle,guide };
@@ -167,7 +207,13 @@ export function precisionOverlay(stage, horizontal, vertical, guides, points, co
 
   return {
     viewport(next,w,h) { view = next; width = w; height = h; redraw(); },
-    document(next) { if (next?.guides !== page?.guides) { page = next; renderGuides(); } else page = next; redraw(); },
+    document(next) {
+      const guidesChanged = next?.guides !== page?.guides;
+      if (next?.id !== page?.id) selectedGuide = undefined;
+      page = next;
+      if (guidesChanged) renderGuides();
+      redraw();
+    },
     points(next) { picks = next; if (view) renderPoints(); },
   };
 }
