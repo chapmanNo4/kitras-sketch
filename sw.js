@@ -1,4 +1,4 @@
-const CACHE = 'kitras-sketch-65cebf8673d0dc';
+const CACHE = 'kitras-sketch-359ea32f5f1db1';
 const shell = [
   './index.html', './style.css', './app.mjs', './model.mjs', './canvas.mjs', './storage.mjs',
   './sample.mjs', './icons.mjs', './precision.mjs', './hatch.mjs', './editing.mjs', './png.mjs',
@@ -215,8 +215,30 @@ const shell = [
 const shellUrls = new Set(shell.map((path) => new URL(path, self.registration.scope).href));
 const entry = new URL('./index.html', self.registration.scope).href;
 
+async function installShell() {
+  const cache = await caches.open(CACHE);
+  const assets = [...shellUrls];
+  let cursor = 0;
+  // Keep the initial request fan-out small on GitHub Pages and mobile networks.
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (cursor < assets.length) {
+      const url = assets[cursor++];
+      if (await cache.match(url)) continue;
+      const request = new Request(url, { cache: 'reload' });
+      try {
+        await cache.add(request);
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        try { await cache.add(request); }
+        catch (error) { throw new Error('Could not cache ' + request.url, { cause: error }); }
+      }
+    }
+  }));
+  await self.skipWaiting();
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([...shellUrls].map((url) => new Request(url,{ cache:'reload' })))).then(() => self.skipWaiting()));
+  event.waitUntil(installShell());
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((names) => Promise.all(names.filter((name) => name.startsWith('kitras-sketch-') && name !== CACHE).map((name) => caches.delete(name)))).then(() => self.clients.claim()));
