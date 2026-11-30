@@ -1,5 +1,6 @@
 import { TwoFingerTap, clamp, fitView, imageFit, matchGuide, onPage, paperSize, segmentHits, toPage, uid, zoomAt } from './model.mjs';
 import { collectRegion } from './hatch.mjs';
+import { bounds,boxCenter,containsPoint,cutStroke,editableStrokes,encloses,inflate,keepInPaper,keepInterruptedPen,keyOf,makeGrid,makeSnapIndex,pickedStroke,pointDistance,pointerTool,shapePoints,smoothTechnical,strokeBox,transformedStroke,widthOnPaper } from './editing.mjs';
 
 function inkPath(ctx, points, size) {
   const radius = (p) => size * (.19 + .47 * (p.pressure ?? .5));
@@ -124,10 +125,9 @@ function drawPage(ctx, page, image, options = {}) {
 
   for (const layer of page.layers) {
     if (!layer.visible || !layer.opacity) continue;
-    const omitted = layer.id === page.active ? options.erased : null;
     if (layer.opacity === 1) {
       for (const hatch of layer.hatches ?? []) drawHatch(ctx, hatch, size);
-      for (const stroke of layer.strokes) if (!omitted?.has(stroke.id)) drawStroke(ctx, stroke);
+      for (const stroke of layer.strokes) drawStroke(ctx, stroke);
       continue;
     }
     buffer ??= document.createElement('canvas');
@@ -143,7 +143,7 @@ function drawPage(ctx, page, image, options = {}) {
     layerContext.clearRect(0, 0, width, height);
     layerContext.setTransform(width / size.width, 0, 0, height / size.height, 0, 0);
     for (const hatch of layer.hatches ?? []) drawHatch(layerContext, hatch, size);
-    for (const stroke of layer.strokes) if (!omitted?.has(stroke.id)) drawStroke(layerContext, stroke);
+    for (const stroke of layer.strokes) drawStroke(layerContext, stroke);
     ctx.save();
     ctx.globalAlpha = layer.opacity;
     ctx.drawImage(buffer, 0, 0, size.width, size.height);
@@ -235,10 +235,99 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   let draft = null;
   let pan = null;
   let pinch = null;
+  let shapeStart = null;
+  let selection = new Set();
+  let snapSource;
+  let snapIndex;
   const tap = new TwoFingerTap();
   const touches = new Map();
   const baseCtx = base.getContext('2d');
   const topCtx = overlay.getContext('2d');
+
+  function selected(page) { return editableStrokes(page).filter((entry)=>selection.has(keyOf(entry))); }
+  function selectionBox(entries) { return bounds(entries.flatMap(({stroke})=>stroke.points)); }
+  const drawingBounds=(size)=>({minX:0,minY:0,maxX:size.width,maxY:size.height});
+  function setSelection(entries) { selection=new Set(entries.map(keyOf)); hooks.selected(selection.size); draw(false); }
+
+  function layerEdits(page,replacements,duplicates) {
+    return page.layers.map((layer)=> {
+      if (duplicates) {
+        const copies=duplicates.get(layer.id);
+        return copies ? { ...layer,strokes:[...layer.strokes,...copies] } : layer;
+      }
+      if (!layer.strokes.some((stroke)=>replacements.has(keyOf({layerId:layer.id,stroke})))) return layer;
+      return { ...layer,strokes:layer.strokes.flatMap((stroke)=>replacements.get(keyOf({layerId:layer.id,stroke})) ?? [stroke]) };
+    });
+  }
+
+  function movement(entries,dx,dy,size) {
+    const box=selectionBox(entries);
+    return { dx:clamp(dx,-box.minX,size.width-box.maxX),dy:clamp(dy,-box.minY,size.height-box.maxY) };
+  }
+
+  function editSelection(operation, degrees=0) {
+    const {page}=hooks.state();
+    if (!page || !selection.size) return;
+    const entries=selected(page);
+    if (!entries.length) { setSelection([]); return; }
+    const size=paperSize(page), box=selectionBox(entries), center=boxCenter(box);
+    if (operation==='copy') {
+      const shift=movement(entries,18,18,size);
+      if (!shift.dx && !shift.dy) Object.assign(shift,movement(entries,-18,-18,size));
+      const groups=new Map(), copies=[];
+      for (const {layerId,stroke} of entries) {
+        const copy={ ...keepInPaper(transformedStroke(stroke,center,0,shift.dx,shift.dy),size),id:uid() };
+        if (!groups.has(layerId)) groups.set(layerId,[]);
+        groups.get(layerId).push(copy); copies.push({layerId,stroke:copy});
+      }
+      hooks.edit(layerEdits(page,null,groups));
+      setSelection(copies);
+    } else if (operation==='rotate' && Number.isFinite(degrees) && degrees%360) {
+      const rotated=entries.map(({layerId,stroke})=>({layerId,stroke:transformedStroke(stroke,center,degrees*Math.PI/180)}));
+      const rotatedBox=selectionBox(rotated);
+      if (!encloses(inflate(drawingBounds(size),.0001),rotatedBox)) { hooks.outside(); return; }
+      const replace=new Map(rotated.map((entry)=>[keyOf(entry),[keepInPaper(entry.stroke,size)]]));
+      hooks.edit(layerEdits(page,replace));
+    }
+  }
+
+  function previewPage(page) {
+    if (draft?.replacements?.size) return { ...page,layers:layerEdits(page,draft.replacements) };
+    if (draft?.selection?.kind!=='move' || !draft.selection.delta) return page;
+    const { entries,delta }=draft.selection;
+    const entriesMoved=entries.map((entry)=>[keyOf(entry),[transformedStroke(entry.stroke,{x:0,y:0},0,delta.dx,delta.dy)]]);
+    return { ...page,layers:layerEdits(page,new Map(entriesMoved)) };
+  }
+
+  function drawEditOverlay(ctx,page) {
+    const scale=view.scale;
+    const region=draft?.selection;
+    let box;
+    if (region?.kind==='marquee' && region.end) box=bounds([region.start,region.end]);
+    else if (selection.size) {
+      const entries=region?.entries ?? selected(page);
+      if (entries.length) {
+        box=inflate(selectionBox(entries),5/scale);
+        if (region?.delta) {
+          box.minX+=region.delta.dx; box.maxX+=region.delta.dx;
+          box.minY+=region.delta.dy; box.maxY+=region.delta.dy;
+        }
+      }
+    }
+    ctx.strokeStyle='#1874a7';
+    ctx.fillStyle='#1874a7';
+    ctx.lineWidth=1.3/scale;
+    if (box) {
+      ctx.setLineDash([5/scale,3/scale]);
+      ctx.strokeRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);
+      ctx.setLineDash([]);
+      if (region?.kind!=='marquee') for (const x of [box.minX,box.maxX]) for (const y of [box.minY,box.maxY]) ctx.fillRect(x-2.5/scale,y-2.5/scale,5/scale,5/scale);
+    }
+    const anchor=draft?.snap?.point ?? shapeStart?.point;
+    if (anchor) {
+      ctx.beginPath(); ctx.arc(anchor.x,anchor.y,5/scale,0,2*Math.PI); ctx.stroke();
+    }
+  }
 
   function draw(baseDirty) {
     repaintBase ||= baseDirty;
@@ -259,7 +348,7 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       if (repaintBase) {
         baseCtx.save();
         clear(baseCtx);
-        drawPage(baseCtx, page, image, { erased: draft?.erased });
+        drawPage(baseCtx, previewPage(page), image);
         baseCtx.restore();
         repaintBase = false;
       }
@@ -269,6 +358,8 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
         topCtx.globalAlpha = draft.layer.opacity;
         drawStroke(topCtx, draft.stroke);
       }
+      topCtx.globalAlpha=1;
+      drawEditOverlay(topCtx,page);
       topCtx.restore();
     });
   }
@@ -313,8 +404,9 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   };
 
   function cancel() {
-    const changed = !!draft?.erased?.size;
+    const changed = !!draft?.replacements?.size || !!draft?.selection?.delta;
     draft = null;
+    shapeStart=null;
     pinch = null;
     pan = null;
     touches.clear();
@@ -324,11 +416,14 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
 
   function erase(from, to) {
     let changed = false;
-    for (const stroke of draft.layer.strokes) {
-      if (!draft.erased.has(stroke.id) && segmentHits(stroke, from, to, 10 / view.scale)) {
-        draft.erased.add(stroke.id);
-        changed = true;
-      }
+    const radius=9/view.scale;
+    for (const stroke of draft.eraseQuery(inflate(bounds([from,to]),radius))) {
+      const id=keyOf({layerId:draft.layer.id,stroke});
+      const parts=draft.replacements.get(id) ?? [stroke];
+      const next=parts.flatMap((part)=>segmentHits(part,from,to,radius) ? cutStroke(part,from,to,radius) : [part]);
+      if (next.length===parts.length && next.every((part,i)=>part===parts[i])) continue;
+      draft.replacements.set(id,next);
+      changed=true;
     }
     if (changed) draw(true);
   }
@@ -339,9 +434,9 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   }
 
   overlay.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 && event.button !== 1) return;
-    const { page, tool, preset, fingers } = hooks.state();
-    if (!page) return;
+    const { page, tool:chosen, preset, fingers } = hooks.state();
+    const tool=pointerTool(event,chosen);
+    if (!page || !tool) return;
     if (draft && event.pointerType === 'touch' && draft.type === 'pen') return;
     const position = relative(event);
     overlay.setPointerCapture(event.pointerId);
@@ -350,7 +445,7 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       tap.down(event.pointerId, position, event.timeStamp);
       if (touches.size >= 2) {
         if (touches.size === 2) {
-          const dirty = !!draft?.erased?.size;
+          const dirty = !!draft?.replacements?.size || !!draft?.selection?.delta;
           draft = null;
           pan = null;
           pinch = { ...touchPair(), view: { ...view } };
@@ -364,15 +459,31 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       return;
     }
     const pointTool = tool === 'hatch' || tool === 'calibrate';
-    if (event.pointerType === 'touch' && !fingers && !pointTool) return;
+    const shape=tool==='line'||tool==='rectangle';
+    if (event.pointerType === 'touch' && !fingers && !pointTool && tool!=='select' && !shape) return;
     const size = paperSize(page);
     const raw = toPage(position, view);
+    if (tool==='select') {
+      const available=editableStrokes(page);
+      const entries=available.filter((entry)=>selection.has(keyOf(entry)));
+      const inside=entries.length && containsPoint(inflate(selectionBox(entries),7/view.scale),raw);
+      const hit=pickedStroke(available,raw,8/view.scale);
+      const moving=inside ? entries : hit ? [hit] : [];
+      if (moving.length && !inside) setSelection(moving);
+      draft={id:event.pointerId,type:event.pointerType,size,selection:{kind:moving.length?'move':'marquee',start:raw,entries:moving,available}};
+      return;
+    }
     if (!onPage(raw, size)) return;
     if (pointTool) {
       draft = { id: event.pointerId, type: event.pointerType, pick: tool, origin: position };
       return;
     }
-    const point = tool === 'pen' ? matchGuide(raw, page.guides, 7 / view.scale) : raw;
+    if (shape && snapSource!==page.layers) {
+      snapSource=page.layers;
+      snapIndex=makeSnapIndex(page.layers.filter((item)=>item.visible&&item.opacity).flatMap((item)=>item.strokes));
+    }
+    const snapped=shape?snapIndex.pick(raw,9/view.scale):null;
+    const point = snapped ? { x:snapped.point.x,y:snapped.point.y } : tool === 'pen' || shape ? matchGuide(raw,page.guides,7/view.scale) : raw;
     const layer = page.layers.find((item) => item.id === page.active);
     if (!layer?.visible || layer.locked || !layer.opacity) {
       hooks.blocked();
@@ -381,23 +492,46 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     draft = { id: event.pointerId, type: event.pointerType, layer, last: point, stamp: event.timeStamp,
       guides: tool === 'pen' ? page.guides : [], size };
     if (tool === 'eraser') {
-      draft.erased = new Set();
+      draft.replacements = new Map();
+      draft.eraseQuery=makeGrid(layer.strokes,(stroke)=>inflate(strokeBox(stroke),stroke.size*.7));
       erase(point, point);
     } else {
       if (tool === 'ink') point.pressure = event.pointerType === 'pen' && event.pressure > 0 ? event.pressure : .55;
-      draft.stroke = { id: uid(), tool, color: preset.color, size: preset.size, opacity: preset.opacity, points: [point] };
+      draft.stroke = { id: uid(), tool:shape?'pen':tool, color: preset.color, size:widthOnPaper(size,preset.sizeMm),sizeMm:preset.sizeMm,opacity:preset.opacity,points:[point] };
+      if (shape) {
+        draft.stroke.shape=tool;
+        draft.anchor=shapeStart?.shape===tool?shapeStart.point:point;
+        draft.fromTap=shapeStart?.shape===tool;
+        draft.snap=snapped;
+      }
       if (tool === 'marker') draft.stroke.nib = 'chisel';
       draw(false);
     }
   });
 
   function record(event, ending = false) {
+    if (draft.selection) {
+      const point=toPage(relative(event),view), region=draft.selection;
+      if (region.kind==='marquee') { region.end=point; draw(false); }
+      else { region.delta=movement(region.entries,point.x-region.start.x,point.y-region.start.y,draft.size); draw(true); }
+      return;
+    }
     const coalesced = event.getCoalescedEvents?.();
     for (const sample of coalesced?.length ? coalesced : [event]) {
       const coords = toPage(relative(sample), view);
       const bounded = { x: clamp(coords.x, 0, draft.size.width), y: clamp(coords.y, 0, draft.size.height) };
       const point = draft.guides.length ? matchGuide(bounded, draft.guides, 7 / view.scale) : bounded;
-      if (draft.erased) erase(draft.last, point);
+      if (draft.replacements) erase(draft.last, point);
+      else if (draft.stroke.shape) {
+        const state=hooks.state();
+        const hit=snapIndex.pick(point,9/view.scale);
+        const end=hit?.point ?? matchGuide(point,state.page.guides,7/view.scale);
+        const angle=state.snapAngle && !hit && end.x===point.x && end.y===point.y;
+        draft.stroke.points=shapePoints(draft.stroke.shape,draft.anchor,end,angle);
+        draft.stroke=keepInPaper(draft.stroke,draft.size);
+        draft.snap=hit;
+        hooks.snap(hit?.type ?? '');
+      }
       else {
         const distance = Math.hypot(point.x - draft.last.x, point.y - draft.last.y);
         if (draft.stroke.tool === 'ink') {
@@ -438,6 +572,21 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     }
     if (pan?.id === event.pointerId) pan = null;
     if (draft?.id !== event.pointerId) return;
+    if (draft.selection) {
+      if (commit) record(event,true);
+      const {selection:region,size}=draft;
+      draft=null;
+      if (commit && region.kind==='marquee') {
+        const box=inflate(bounds([region.start,region.end ?? region.start]),3/view.scale);
+        setSelection(region.available.filter(({stroke})=>encloses(box,strokeBox(stroke))));
+      } else if (commit && region.delta && Math.hypot(region.delta.dx,region.delta.dy)*view.scale>2) {
+        const {dx,dy}=region.delta;
+        const entries=region.entries.map((entry)=>[keyOf(entry),[keepInPaper(transformedStroke(entry.stroke,{x:0,y:0},0,dx,dy),size)]]);
+        hooks.edit(layerEdits(hooks.state().page,new Map(entries)));
+      }
+      draw(true);
+      return;
+    }
     if (draft.pick) {
       const position = relative(event);
       const { pick, origin } = draft;
@@ -447,10 +596,25 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       return;
     }
     if (commit) record(event, true);
-    const { layer, stroke, erased } = draft;
+    const preserve=keepInterruptedPen(draft);
+    const { layer, stroke, replacements, anchor, fromTap } = draft;
     draft = null;
-    if (commit && (stroke || erased?.size)) hooks.commit(layer.id, stroke, erased);
-    draw(!!erased?.size);
+    hooks.snap('');
+    if (stroke?.shape) {
+      if (!commit) { draw(false); return; }
+      const size=strokeBox(stroke);
+      const valid=stroke.shape==='line'?pointDistance(...stroke.points)*view.scale>3:(size.maxX-size.minX)*view.scale>3&&(size.maxY-size.minY)*view.scale>3;
+      if (!valid) { shapeStart=fromTap?null:{shape:stroke.shape,point:anchor}; draw(false); return; }
+      shapeStart=null;
+    }
+    if (stroke && (commit || preserve)) {
+      if (stroke.tool==='pen' && !stroke.shape) stroke.points=smoothTechnical(stroke.points);
+      hooks.commit(layer.id,stroke);
+    } else if (commit && replacements?.size) {
+      for (const [id,parts] of replacements) replacements.set(id,parts.map((part,index)=>index?{...part,id:uid()}:part));
+      hooks.edit(layerEdits(hooks.state().page,replacements));
+    }
+    draw(!!replacements?.size);
   }
 
   overlay.addEventListener('pointerup', (event) => finish(event, true));
@@ -464,5 +628,11 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   }, { passive: false });
   overlay.addEventListener('contextmenu', (event) => event.preventDefault());
 
-  return { draw: () => draw(true), fit, zoom, cancel };
+  return { draw() {
+    if (selection.size && hooks.state().page) {
+      const entries=selected(hooks.state().page);
+      if (entries.length!==selection.size) setSelection(entries);
+    }
+    draw(true);
+  },fit,zoom,cancel,editSelection,clearSelection:()=>setSelection([]) };
 }

@@ -2,6 +2,8 @@ import { COLORS, TOOLS, editHistory, makeBackup, makeLayer, makePage, mmPerUnit,
 import { asBlob, drawingBoard, exportCanvas, findHatch, loadImage, readRaster } from './canvas.mjs';
 import { hatchContains } from './hatch.mjs';
 import { precisionOverlay } from './precision.mjs';
+import { paperWidthMm } from './editing.mjs';
+import { pngWithPaper } from './png.mjs';
 import { listPages, openPage, savePage } from './storage.mjs';
 import { starterPage } from './sample.mjs';
 import { icon } from './icons.mjs';
@@ -11,8 +13,8 @@ const event = (id, type, fn) => $(id).addEventListener(type, fn);
 for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
 for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => $(el.dataset.close).close());
 
-const toolNames = { pen: 'Technical', marker: 'Marker', ink: 'Ink', eraser: 'Tẩy nét', hatch: 'Hatch', calibrate: 'Tỷ lệ', hand: 'Di chuyển' };
-const defaultSettings = () => ({ tool: 'pen', lastPen: 'pen', fingers: false, colors: [], presets: structuredClone(TOOLS) });
+const toolNames = { pen:'Technical',marker:'Marker',ink:'Ink',select:'Chọn nét',line:'Đường thẳng',rectangle:'Chữ nhật',eraser:'Tẩy đoạn',hatch:'Hatch',calibrate:'Tỷ lệ',hand:'Di chuyển' };
+const defaultSettings = () => ({ tool:'pen',lastPen:'pen',fingers:false,snapAngle:true,colors:[],presets:structuredClone(TOOLS) });
 const preferencesKey = 'kitras-sketch-v01-preferences';
 function preference() {
   const fallback = defaultSettings();
@@ -23,12 +25,17 @@ function preference() {
     if (Object.hasOwn(TOOLS, saved.lastPen)) fallback.lastPen = saved.lastPen;
     if (fallback.tool === 'calibrate' || fallback.tool === 'hatch') fallback.tool = fallback.lastPen;
     fallback.fingers = saved.fingers === true;
+    fallback.snapAngle = saved.snapAngle !== false;
     const validColor = (color) => typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color);
     if (Array.isArray(saved.colors)) fallback.colors = saved.colors.filter(validColor).slice(0, 4);
     for (const name of Object.keys(TOOLS)) {
       const preset = saved.presets?.[name];
-      if (preset && validColor(preset.color) && preset.size >= .5 && preset.size <= 60 && preset.opacity >= .05 && preset.opacity <= 1) {
-        Object.assign(fallback.presets[name], { color: preset.color, size: preset.size, opacity: preset.opacity });
+      if (preset && validColor(preset.color) && preset.opacity >= .05 && preset.opacity <= 1) {
+        const baseline=paperSize({paper:{format:'A4',orientation:'landscape'}});
+        const previous=Number.isFinite(preset.size)?Math.round(paperWidthMm(baseline,preset.size)*20)/20:NaN;
+        const sizeMm=preset.sizeMm ?? previous;
+        Object.assign(fallback.presets[name],{ color:preset.color,opacity:preset.opacity });
+        if (sizeMm>=.1 && sizeMm<=15) fallback.presets[name].sizeMm=sizeMm;
       }
     }
   } catch { /* The editor can start with defaults when browser settings are unavailable. */ }
@@ -53,6 +60,7 @@ const writeSequence = new Map();
 const number = (value, maximumFractionDigits = 2) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(value);
 let calibrationPoints = [];
 let lastRatio;
+const thumbnails = new Map();
 
 function remember() {
   try { localStorage.setItem(preferencesKey, JSON.stringify(settings)); } catch { /* The current session still remembers settings. */ }
@@ -75,16 +83,24 @@ function saveStatus(state, message) {
 const precision = precisionOverlay($('stage'), $('ruler-x'), $('ruler-y'), $('guides'), $('scale-points'), (guides) => commit({ ...page,guides }));
 
 const board = drawingBoard($('stage'), $('base'), $('ink'), $('paper'), {
-  state: () => ({ page, image, tool: settings.tool, fingers: settings.fingers, preset: settings.presets[settings.tool] }),
+  state: () => ({ page,image,tool:settings.tool,fingers:settings.fingers,snapAngle:settings.snapAngle,
+    preset:settings.presets[settings.tool] ?? settings.presets.pen }),
   zoom: (amount) => { $('zoom-value').textContent = `${amount}%`; },
   view: (view,w,h) => precision.viewport(view,w,h),
   undo: () => roll('undo'),
   pick: pickPoint,
   blocked: () => notice('Layer hiện tại đang khóa, ẩn hoặc có độ mờ 0%. Chọn layer khác để vẽ.'),
-  commit: (id, stroke, erased) => updateLayer(id, (layer) => ({ ...layer, strokes: stroke ? [...layer.strokes, stroke] : layer.strokes.filter((item) => !erased.has(item.id)) }), false),
+  commit: (id,stroke) => updateLayer(id,(layer)=>({ ...layer,strokes:[...layer.strokes,stroke] }),false),
+  edit: (layers) => commit({...page,layers},false),
+  selected: (count) => {
+    $('selection-count').textContent=count?`${count} nét đã chọn`:'Chạm nét hoặc kéo khung chọn';
+    $('copy-strokes').disabled=$('rotate-strokes').disabled=$('clear-selection').disabled=!count;
+  },
+  outside: () => notice('Nét sau khi xoay vượt khổ giấy. Kéo nét vào trong rồi thử lại.'),
+  snap: (message) => { $('snap-status').textContent=message; $('snap-status').hidden=!message; },
 });
 
-function enqueueSave(current, sourceImage) {
+function enqueueSave(current) {
   const id = current.id;
   const revision = (writeSequence.get(id) ?? 0) + 1;
   writeSequence.set(id, revision);
@@ -95,10 +111,7 @@ function enqueueSave(current, sourceImage) {
   saveChain = saveChain.then(async () => {
     if (writeSequence.get(id) !== revision) return;
     try {
-      const decoded = sourceImage ?? (current.background?.visible ? await loadImage(current.background.data) : null);
-      const thumbnail = exportCanvas(current, decoded, { scale: .16 }).toDataURL('image/jpeg', .76);
-      if (writeSequence.get(id) !== revision) return;
-      await savePage({ ...current, updated: Date.now(), thumbnail });
+      await savePage({ ...current, updated: Date.now() });
       if (writeSequence.get(id) !== revision) return;
       failedPages.delete(id);
       if (page?.id === id) {
@@ -152,14 +165,14 @@ function commit(next, rerender = true) {
     renderHistory();
     board.draw();
   }
-  enqueueSave(next, image);
+  enqueueSave(next);
 }
 
 function roll(direction) {
   if (!history || (direction === 'undo' ? !history.canUndo : !history.canRedo)) return;
   board.cancel();
   displayPage(history[direction]());
-  enqueueSave(page, image);
+  enqueueSave(page);
 }
 
 function updateLayer(id, fn, rerender = true) {
@@ -172,6 +185,7 @@ function enter(next, save = false) {
   pageRequest += 1;
   rasterRequest += 1;
   board.cancel();
+  board.clearSelection();
   if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
   history = editHistory(next);
   lastSave = failedPages.has(next.id) ? 'error' : 'saved';
@@ -180,22 +194,27 @@ function enter(next, save = false) {
   $('gallery').close();
   $('app').inert = false;
   $('app').setAttribute('aria-busy', 'false');
-  if (save) return enqueueSave(next, image);
+  if (save) return enqueueSave(next);
   else if (lastSave !== 'pending') saveStatus(lastSave, lastSave === 'error' ? 'Chưa lưu được bản phác' : 'Đã lưu trên thiết bị');
 }
 
 function renderTools() {
   $('ink').dataset.tool = settings.tool;
   for (const button of $('toolrail').querySelectorAll('[data-tool]')) button.setAttribute('aria-pressed', button.dataset.tool === settings.tool);
-  const preset = settings.presets[settings.lastPen];
-  const drawingTool = Object.hasOwn(TOOLS, settings.tool);
-  $('preset-name').textContent = drawingTool ? preset.label : toolNames[settings.tool];
-  $('pen-size').value = preset.size;
+  const shape=settings.tool==='line'||settings.tool==='rectangle';
+  const preset = settings.presets[shape?'pen':settings.lastPen];
+  const drawingTool = Object.hasOwn(TOOLS, settings.tool) || shape;
+  $('preset-name').textContent = toolNames[settings.tool];
+  $('pen-size').value = preset.sizeMm;
   $('pen-opacity').value = Math.round(100 * preset.opacity);
-  $('pen-size-value').value = `${preset.size} px`;
+  $('pen-size-value').value = number(preset.sizeMm);
   $('pen-opacity-value').value = `${Math.round(preset.opacity * 100)}%`;
   $('custom-color').value = preset.color;
-  $('pen-size').disabled = $('pen-opacity').disabled = !drawingTool;
+  $('pen-size').disabled = $('pen-size-value').disabled = $('pen-opacity').disabled = !drawingTool;
+  $('selection-tools').hidden=settings.tool!=='select';
+  $('shape-tools').hidden=!shape;
+  $('angle-enabled').checked=settings.snapAngle;
+  $('angle-control').hidden=settings.tool!=='line';
   $('fingers').checked = settings.fingers;
   $('input-hint').textContent = settings.fingers ? 'Pencil hoặc ngón tay để vẽ · Chạm hai ngón để hoàn tác' : 'Pencil để vẽ · Chạm hai ngón để hoàn tác';
   const colors = [...new Set([...COLORS, ...settings.colors])];
@@ -223,6 +242,8 @@ function renderTools() {
 
 function useTool(tool) {
   board.cancel();
+  if (tool!=='select') board.clearSelection();
+  $('snap-status').hidden=true;
   if (tool !== 'calibrate' || settings.tool !== 'calibrate') {
     calibrationPoints = [];
     precision.points([]);
@@ -236,8 +257,9 @@ function useTool(tool) {
 
 function useColor(color) {
   if (!COLORS.includes(color)) settings.colors = [color, ...settings.colors.filter((item) => item !== color)].slice(0, 4);
-  settings.presets[settings.lastPen].color = color;
-  if (settings.tool === 'hatch') { remember(); renderTools(); }
+  const shape=settings.tool==='line'||settings.tool==='rectangle';
+  settings.presets[shape?'pen':settings.lastPen].color = color;
+  if (settings.tool === 'hatch' || shape) { remember(); renderTools(); }
   else useTool(settings.lastPen);
 }
 
@@ -396,13 +418,32 @@ async function renderGallery() {
   for (const [id, unsaved] of failedPages) pages = [unsaved, ...pages.filter((item) => item.id !== id)];
   if (page && !pages.some((item) => item.id === page.id)) pages.unshift(page);
   const date = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium' });
+  const previewObserver = new IntersectionObserver((entries)=>{
+    for (const entry of entries) if (entry.isIntersecting) {
+      previewObserver.unobserve(entry.target);
+      entry.target.renderThumbnail();
+    }
+  },{root:$('gallery')});
   const cards = pages.map((item) => {
     const card = document.createElement('button');
     card.className = 'recent-card';
     card.type = 'button';
-    const thumb = document.createElement(item.thumbnail ? 'img' : 'span');
-    if (item.thumbnail) { thumb.src = item.thumbnail; thumb.alt = ''; }
-    else { thumb.className = 'recent-thumb'; thumb.innerHTML = icon('page'); }
+    const thumb = document.createElement('span');
+    thumb.className = 'recent-thumb'; thumb.innerHTML = icon('page');
+    card.renderThumbnail=async () => {
+      try {
+        let entry=thumbnails.get(item.id);
+        if (entry?.updated!==item.updated) {
+          const source=item.background&&!item.background.data?await openPage(item.id):item;
+          const decoded=source.background?.visible?await loadImage(source.background.data):null;
+          entry={ updated:item.updated,data:exportCanvas(source,decoded,{scale:.16}).toDataURL('image/jpeg',.76) };
+          thumbnails.set(item.id,entry);
+        }
+        if (!card.isConnected) return;
+        const img=document.createElement('img'); img.alt=''; img.src=entry.data;
+        thumb.replaceWith(img);
+      } catch { /* The document stays accessible if its preview cannot be rendered. */ }
+    };
     const name = document.createElement('strong');
     name.textContent = item.title;
     const sub = document.createElement('small');
@@ -419,6 +460,8 @@ async function renderGallery() {
     return card;
   });
   $('recent-list').replaceChildren(...cards);
+  cards.forEach((card)=>previewObserver.observe(card));
+  $('gallery').addEventListener('close',()=>previewObserver.disconnect(),{once:true});
 }
 
 const filename = () => page.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '') || 'kitras-sketch';
@@ -453,7 +496,8 @@ async function prepareExport() {
     const w = rendered.width * factor, h = rendered.height * factor;
     ctx.drawImage(rendered,(preview.width-w)/2,(preview.height-h)/2,w,h);
     const name = filename();
-    const blob = await asBlob(rendered);
+    const raw = await asBlob(rendered);
+    const blob = await pngWithPaper(raw,rendered.width,rendered.height,paperSize(page));
     if (request !== pngRequest) return;
     pngFile = new File([blob], `${name}.png`, { type: 'image/png' });
     $('download-png').disabled = false;
@@ -462,7 +506,7 @@ async function prepareExport() {
 }
 
 for (const [tool, label] of Object.entries(toolNames)) {
-  if (tool === 'hatch' || tool === 'hand') {
+  if (tool === 'select' || tool === 'hatch') {
     const line = document.createElement('div');
     line.className = 'tool-divider';
     $('toolrail').append(line);
@@ -515,10 +559,36 @@ event('redo', 'click', () => roll('redo'));
 event('fit', 'click', board.fit);
 event('zoom-in', 'click', () => board.zoom(1.25));
 event('zoom-out', 'click', () => board.zoom(.8));
-event('retry-save', 'click', () => enqueueSave(page, image));
+event('retry-save', 'click', () => enqueueSave(page));
 event('custom-color', 'change', (e) => useColor(e.target.value));
-event('pen-size', 'input', (e) => { settings.presets[settings.lastPen].size = Number(e.target.value); $('pen-size-value').value = `${e.target.value} px`; remember(); });
-event('pen-opacity', 'input', (e) => { settings.presets[settings.lastPen].opacity = Number(e.target.value) / 100; $('pen-opacity-value').value = `${e.target.value}%`; remember(); });
+function activePreset() { return settings.presets[settings.tool==='line'||settings.tool==='rectangle'?'pen':settings.lastPen]; }
+event('pen-size','input',(e)=>{ activePreset().sizeMm=Number(e.target.value); $('pen-size-value').value=number(activePreset().sizeMm); remember(); });
+function setTypedSize(value) {
+  const size=value.trim().replace(',','.');
+  const mm=/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(size)?Number(size):NaN;
+  if (!(mm>=.1 && mm<=15)) return false;
+  activePreset().sizeMm=Math.round(mm*100)/100;
+  $('pen-size').value=activePreset().sizeMm;
+  remember();
+  return true;
+}
+event('pen-size-value','input',(e)=>setTypedSize(e.target.value));
+event('pen-size-value','blur',(e)=>{
+  if (!setTypedSize(e.target.value)) notice('Nhập cỡ nét từ 0,10 đến 15 mm.');
+  e.target.value=number(activePreset().sizeMm);
+});
+event('pen-size-value','keydown',(e)=>{ if (e.key==='Enter') { e.preventDefault(); e.currentTarget.blur(); } });
+event('pen-opacity','input',(e)=>{ activePreset().opacity=Number(e.target.value)/100; $('pen-opacity-value').value=`${e.target.value}%`; remember(); });
+event('angle-enabled','change',(e)=>{ settings.snapAngle=e.target.checked; remember(); });
+event('copy-strokes','click',()=>board.editSelection('copy'));
+event('clear-selection','click',board.clearSelection);
+event('rotate-strokes','click',()=>{ $('angle-value').value='90'; $('rotate-dialog').showModal(); $('angle-value').select(); });
+event('rotate-form','submit',(e)=>{
+  e.preventDefault();
+  const degrees=Number($('angle-value').value);
+  $('rotate-dialog').close();
+  board.editSelection('rotate',degrees);
+});
 event('fingers', 'change', (e) => { board.cancel(); settings.fingers = e.target.checked; remember(); renderTools(); });
 event('inspector-toggle', 'click', () => showInspector(!$('inspector').classList.contains('is-open')));
 event('tab-layers', 'click', () => selectPane(true));
@@ -627,6 +697,8 @@ document.addEventListener('keydown', (e) => {
     roll('redo');
   } else if (e.key === 'Escape') {
     showInspector(false);
+    if (settings.tool==='select') board.clearSelection();
+    if (settings.tool==='line'||settings.tool==='rectangle') board.cancel();
     if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
   }
 });
@@ -645,6 +717,21 @@ async function init() {
     notice('Không mở được bộ nhớ. Hãy thử lưu lại hoặc sao lưu bản phác.');
   }
 }
+
+async function protectStorage() {
+  const button=$('protect-storage');
+  if (typeof navigator.storage?.persist !== 'function') { button.hidden=true; return; }
+  try {
+    if (await navigator.storage.persisted() || await navigator.storage.persist()) {
+      button.disabled=true;
+      button.textContent='Lưu trữ lâu dài đã bật';
+      return;
+    }
+  } catch { /* Continue to offer the existing offline save and export flows. */ }
+  button.title='Trình duyệt quyết định chế độ lưu trữ lâu dài.';
+}
+event('protect-storage','click',protectStorage);
+document.addEventListener('pointerup',protectStorage,{once:true,capture:true});
 
 if ('serviceWorker' in navigator) {
   const startedWithWorker = !!navigator.serviceWorker.controller;

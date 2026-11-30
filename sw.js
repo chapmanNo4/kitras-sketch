@@ -1,7 +1,8 @@
-const CACHE = 'kitras-sketch-0.2.0-r1';
+const CACHE = 'kitras-sketch-1b71abfacccefe';
 const shell = [
   './index.html', './style.css', './app.mjs', './model.mjs', './canvas.mjs', './storage.mjs',
-  './sample.mjs', './icons.mjs', './precision.mjs', './hatch.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
+  './sample.mjs', './icons.mjs', './precision.mjs', './hatch.mjs', './editing.mjs', './png.mjs',
+  './manifest.webmanifest', './icon-192.png', './icon-512.png',
 ];
 const shellUrls = new Set(shell.map((path) => new URL(path, self.registration.scope).href));
 const entry = new URL('./index.html', self.registration.scope).href;

@@ -1,9 +1,9 @@
 export const PAGE = { width: 1200, height: 900 };
 export const PAPER_SIZES = { A4: [210, 297], A3: [297, 420], A2: [420, 594] };
 export const TOOLS = {
-  pen: { label: 'Technical', color: '#253b55', size: 3, opacity: 1 },
-  marker: { label: 'Marker', color: '#ebbe48', size: 22, opacity: .38 },
-  ink: { label: 'Ink', color: '#253b55', size: 6, opacity: 1 },
+  pen: { label: 'Technical', color: '#253b55', sizeMm: .35, opacity: 1 },
+  marker: { label: 'Marker', color: '#ebbe48', sizeMm: 4, opacity: .38 },
+  ink: { label: 'Ink', color: '#253b55', sizeMm: .8, opacity: 1 },
 };
 export const COLORS = ['#253b55', '#2f70b2', '#b7463e', '#ebbe48', '#41806a', '#58505e'];
 export const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -175,7 +175,7 @@ export function editHistory(initial) {
   };
 }
 
-export const makeBackup = (page) => ({ format: 'kitras-sketch', version: 2, page });
+export const makeBackup = (page) => ({ format: 'kitras-sketch', version: 3, page });
 
 export function readBackup({ format, version, page } = {}) {
   const finite = (value, a, b) => Number.isFinite(value) && value >= a && value <= b;
@@ -188,7 +188,9 @@ export function readBackup({ format, version, page } = {}) {
   const size = paperSize(page);
   const validateStroke = (stroke) => {
     if (!stroke || !text(stroke.id) || (stroke.tool !== 'pencil' && !Object.hasOwn(TOOLS, stroke.tool)) || !/^#[0-9a-f]{6}$/i.test(stroke.color) ||
-        !finite(stroke.size, .5, 60) || !opacity(stroke.opacity) || !Array.isArray(stroke.points) || !stroke.points.length) return false;
+        !finite(stroke.size, .1, 100) || !opacity(stroke.opacity) || !Array.isArray(stroke.points) || !stroke.points.length ||
+        (stroke.sizeMm !== undefined && !finite(stroke.sizeMm,.1,15)) ||
+        (stroke.shape !== undefined && ({line:2,rectangle:5})[stroke.shape] !== stroke.points.length)) return false;
     totalPoints += stroke.points.length;
     return totalPoints <= 1_000_000 && stroke.points.every((p) => p && finite(p.x, 0, size.width) && finite(p.y, 0, size.height) &&
       (p.pressure === undefined || finite(p.pressure, 0, 1)));
@@ -220,7 +222,7 @@ export function readBackup({ format, version, page } = {}) {
   const validGuides = Array.isArray(page?.guides) && page.guides.length <= 80 && page.guides.every((guide) => guide && text(guide.id) &&
     (guide.axis === 'x' && finite(guide.value, 0, size.width) || guide.axis === 'y' && finite(guide.value, 0, size.height)));
   const validV2 = validPaper && validGuides && ['mm','cm'].includes(page.unit) && (page.scale === null || finite(page.scale, .0001, 100_000));
-  if (format !== 'kitras-sketch' || ![1,2].includes(version) || version === 2 && !validV2 || !page || !text(page.title) || !bool(page.grid) || !validBg ||
+  if (format !== 'kitras-sketch' || ![1,2,3].includes(version) || version >= 2 && !validV2 || !page || !text(page.title) || !bool(page.grid) || !validBg ||
       !Array.isArray(page.layers) || !page.layers.length || page.layers.length > 40 || !page.layers.every(validateLayer)) {
     throw new Error('Tệp KITRAS bị lỗi hoặc chưa được hỗ trợ.');
   }
