@@ -1,6 +1,7 @@
-import { TwoFingerTap, clamp, fitView, imageFit, matchGuide, onPage, paperSize, segmentHits, toPage, uid, zoomAt } from './model.mjs';
+import { LINE_STYLES, TwoFingerTap, clamp, fitView, imageFit, matchGuide, mmPerUnit, onPage, paperSize, segmentHits, toPage, uid, zoomAt } from './model.mjs';
 import { collectRegion } from './hatch.mjs';
 import { bounds,boxCenter,containsPoint,cutStroke,editableStrokes,encloses,inflate,keepInPaper,keepInterruptedPen,keyOf,makeGrid,makeSnapIndex,pickedStroke,pointDistance,pointerTool,shapePoints,smoothTechnical,strokeBox,transformedStroke,widthOnPaper } from './editing.mjs';
+import { drawRuler, rulerAxis, rulerPoint, RULER_HALF } from './ruler.mjs';
 
 function inkPath(ctx, points, size) {
   const radius = (p) => size * (.19 + .47 * (p.pressure ?? .5));
@@ -50,6 +51,34 @@ function markerPath(ctx, points, size) {
   }
 }
 
+function graphite(ctx, stroke) {
+  let seed=2166136261;
+  for (const char of stroke.id) seed=Math.imul(seed^char.charCodeAt(0),16777619);
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296;
+  const opacity=ctx.globalAlpha;
+  const step=Math.max(.6,stroke.size*.25);
+  const stamp=(a,b,t)=>{
+    const pressure=(a.pressure??.55)*(1-t)+(b.pressure??.55)*t;
+    const tilt=(a.tilt??0)*(1-t)+(b.tilt??0)*t;
+    const radius=stroke.size*(.42+.22*pressure+tilt*tilt*1.4);
+    const x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t;
+    const count=Math.round(4+pressure*6+tilt*3);
+    for(let i=0;i<count;i+=1) {
+      const angle=random()*Math.PI*2, distance=Math.sqrt(random())*radius;
+      const grain=Math.max(.16,stroke.size*(.06+random()*.13));
+      ctx.globalAlpha=opacity*(.11+pressure*.64)*(.5+random()*.5);
+      ctx.fillRect(x+Math.cos(angle)*distance,y+Math.sin(angle)*distance,grain,grain);
+    }
+  };
+  stamp(stroke.points[0],stroke.points[0],0);
+  let remaining=step;
+  for(let i=1;i<stroke.points.length;i+=1) {
+    const a=stroke.points[i-1],b=stroke.points[i],length=pointDistance(a,b);
+    for(;remaining<=length;remaining+=step) stamp(a,b,remaining/length);
+    remaining-=length;
+  }
+}
+
 function drawStroke(ctx, stroke) {
   const points = stroke.points;
   ctx.save();
@@ -59,7 +88,9 @@ function drawStroke(ctx, stroke) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  if (stroke.tool === 'ink' || stroke.tool === 'marker' && stroke.nib === 'chisel') {
+  if (stroke.tool === 'pencil' && stroke.grain === 'graphite') {
+    graphite(ctx,stroke);
+  } else if (stroke.tool === 'ink' || stroke.tool === 'marker' && stroke.nib === 'chisel') {
     if (stroke.tool === 'ink') inkPath(ctx, points, stroke.size);
     else markerPath(ctx, points, stroke.size);
     ctx.fill();
@@ -67,6 +98,11 @@ function drawStroke(ctx, stroke) {
     ctx.arc(points[0].x, points[0].y, stroke.size / 2, 0, 2 * Math.PI);
     ctx.fill();
   } else {
+    const pattern=LINE_STYLES[stroke.lineStyle];
+    if (pattern?.length && stroke.sizeMm) {
+      ctx.setLineDash(pattern.map((mm)=>mm*stroke.size/stroke.sizeMm));
+      ctx.lineDashOffset=stroke.dashOffset ?? 0;
+    }
     ctx.moveTo(points[0].x, points[0].y);
     for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
     ctx.stroke();
@@ -239,6 +275,10 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   let selection = new Set();
   let snapSource;
   let snapIndex;
+  let ruler = null;
+  let rulerDrag = null;
+  let rulerTap = null;
+  let eraserCursor = null;
   const tap = new TwoFingerTap();
   const touches = new Map();
   const baseCtx = base.getContext('2d');
@@ -361,6 +401,21 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       topCtx.globalAlpha=1;
       drawEditOverlay(topCtx,page);
       topCtx.restore();
+      topCtx.save();
+      topCtx.setTransform(dpr,0,0,dpr,0,0);
+      if (ruler) drawRuler(topCtx,ruler,view,width,height,view.scale/mmPerUnit(page),page.unit);
+      if (eraserCursor && (hooks.state().tool==='eraser'||draft?.replacements)) {
+        const radius=widthOnPaper(size,hooks.state().eraserMm)*view.scale/2;
+        topCtx.beginPath();
+        topCtx.arc(eraserCursor.x,eraserCursor.y,radius,0,Math.PI*2);
+        topCtx.strokeStyle='#fff';
+        topCtx.lineWidth=3.5;
+        topCtx.stroke();
+        topCtx.strokeStyle='#203449';
+        topCtx.lineWidth=1.5;
+        topCtx.stroke();
+      }
+      topCtx.restore();
     });
   }
 
@@ -409,6 +464,8 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     shapeStart=null;
     pinch = null;
     pan = null;
+    rulerDrag = null;
+    eraserCursor = null;
     touches.clear();
     tap.cancel();
     draw(changed);
@@ -416,7 +473,7 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
 
   function erase(from, to) {
     let changed = false;
-    const radius=9/view.scale;
+    const radius=draft.eraserRadius;
     for (const stroke of draft.eraseQuery(inflate(bounds([from,to]),radius))) {
       const id=keyOf({layerId:draft.layer.id,stroke});
       const parts=draft.replacements.get(id) ?? [stroke];
@@ -434,11 +491,21 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   }
 
   overlay.addEventListener('pointerdown', (event) => {
-    const { page, tool:chosen, preset, fingers } = hooks.state();
+    const { page, tool:chosen, preset, fingers, eraserMm, lineStyle } = hooks.state();
     const tool=pointerTool(event,chosen);
     if (!page || !tool) return;
     if (draft && event.pointerType === 'touch' && draft.type === 'pen') return;
     const position = relative(event);
+    if (ruler && !draft && !pinch && !pan && !touches.size && event.pointerType!=='pen' && event.button===0) {
+      const edge=rulerAxis(ruler,view);
+      const offset=ruler.vertical ? position.x-edge : edge-position.y;
+      if (offset>=3 && offset<=RULER_HALF*2) {
+        overlay.setPointerCapture(event.pointerId);
+        rulerDrag={id:event.pointerId,origin:position,anchor:{...ruler},moved:false};
+        return;
+      }
+    }
+    if (rulerDrag) return;
     overlay.setPointerCapture(event.pointerId);
     if (event.pointerType === 'touch') {
       touches.set(event.pointerId, position);
@@ -483,7 +550,13 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       snapIndex=makeSnapIndex(page.layers.filter((item)=>item.visible&&item.opacity).flatMap((item)=>item.strokes));
     }
     const snapped=shape?snapIndex.pick(raw,9/view.scale):null;
-    const point = snapped ? { x:snapped.point.x,y:snapped.point.y } : tool === 'pen' || shape ? matchGuide(raw,page.guides,7/view.scale) : raw;
+    const rulerLine=ruler && ['pen','pencil','marker','line'].includes(tool);
+    let point = snapped ? { x:snapped.point.x,y:snapped.point.y } : tool === 'pen' || shape ? matchGuide(raw,page.guides,7/view.scale) : raw;
+    if (rulerLine) {
+      const distance=ruler.vertical ? position.x-rulerAxis(ruler,view) : position.y-rulerAxis(ruler,view);
+      point=rulerPoint(ruler,view,size,raw);
+      if (Math.abs(distance)>16 || !onPage(point,size)) return;
+    }
     const layer = page.layers.find((item) => item.id === page.active);
     if (!layer?.visible || layer.locked || !layer.opacity) {
       hooks.blocked();
@@ -492,22 +565,36 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     draft = { id: event.pointerId, type: event.pointerType, layer, last: point, stamp: event.timeStamp,
       guides: tool === 'pen' ? page.guides : [], size };
     if (tool === 'eraser') {
+      eraserCursor=position;
+      draft.eraserRadius=widthOnPaper(size,eraserMm)/2;
       draft.replacements = new Map();
       draft.eraseQuery=makeGrid(layer.strokes,(stroke)=>inflate(strokeBox(stroke),stroke.size*.7));
       erase(point, point);
+      draw(false);
     } else {
       if (tool === 'ink') point.pressure = event.pointerType === 'pen' && event.pressure > 0 ? event.pressure : .55;
+      if (tool === 'pencil') pencilInput(point,event);
       draft.stroke = { id: uid(), tool:shape?'pen':tool, color: preset.color, size:widthOnPaper(size,preset.sizeMm),sizeMm:preset.sizeMm,opacity:preset.opacity,points:[point] };
-      if (shape) {
+      if (draft.stroke.tool==='pen' && lineStyle!=='solid') draft.stroke.lineStyle=lineStyle;
+      if (rulerLine) {
+        draft.ruler={...ruler};
+        draft.anchor=point;
+      } else if (shape) {
         draft.stroke.shape=tool;
         draft.anchor=shapeStart?.shape===tool?shapeStart.point:point;
         draft.fromTap=shapeStart?.shape===tool;
         draft.snap=snapped;
       }
       if (tool === 'marker') draft.stroke.nib = 'chisel';
+      if (tool === 'pencil') draft.stroke.grain = 'graphite';
       draw(false);
     }
   });
+
+  function pencilInput(point,event,fallback) {
+    point.pressure=event.pointerType==='pen' ? event.pressure || fallback?.pressure || .5 : .53;
+    point.tilt=event.pointerType==='pen' ? clamp(Math.hypot(event.tiltX??0,event.tiltY??0)/75,0,1) : 0;
+  }
 
   function record(event, ending = false) {
     if (draft.selection) {
@@ -522,6 +609,11 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       const bounded = { x: clamp(coords.x, 0, draft.size.width), y: clamp(coords.y, 0, draft.size.height) };
       const point = draft.guides.length ? matchGuide(bounded, draft.guides, 7 / view.scale) : bounded;
       if (draft.replacements) erase(draft.last, point);
+      else if (draft.ruler) {
+        const end=rulerPoint(draft.ruler,view,draft.size,bounded);
+        if (draft.stroke.tool==='pencil') pencilInput(end,sample,draft.last);
+        draft.stroke.points=[draft.anchor,end];
+      }
       else if (draft.stroke.shape) {
         const state=hooks.state();
         const hit=snapIndex.pick(point,9/view.scale);
@@ -534,6 +626,7 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       }
       else {
         const distance = Math.hypot(point.x - draft.last.x, point.y - draft.last.y);
+        if (draft.stroke.tool==='pencil') pencilInput(point,sample,draft.last);
         if (draft.stroke.tool === 'ink') {
           const speed = distance * view.scale / Math.max(1,sample.timeStamp - draft.stamp);
           const last = draft.last.pressure ?? .55;
@@ -550,6 +643,22 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
 
   overlay.addEventListener('pointermove', (event) => {
     const position = relative(event);
+    if (rulerDrag?.id===event.pointerId) {
+      const delta={x:position.x-rulerDrag.origin.x,y:position.y-rulerDrag.origin.y};
+      rulerDrag.moved ||= Math.hypot(delta.x,delta.y)>5;
+      if (rulerDrag.moved) {
+        ruler.x=rulerDrag.anchor.x+delta.x/view.scale;
+        ruler.y=rulerDrag.anchor.y+delta.y/view.scale;
+        rulerTap=null;
+        draw(false);
+      }
+      return;
+    }
+    if (rulerDrag) return;
+    if (hooks.state().tool==='eraser'||draft?.replacements) {
+      eraserCursor=position;
+      draw(false);
+    }
     if (touches.has(event.pointerId)) { touches.set(event.pointerId, position); tap.move(event.pointerId, position); }
     if (pinch && touches.size >= 2) {
       const { mid, gap } = touchPair();
@@ -564,6 +673,18 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
   });
 
   function finish(event, commit) {
+    if (rulerDrag?.id===event.pointerId) {
+      const position=relative(event);
+      if (commit && !rulerDrag.moved) {
+        if (rulerTap && event.timeStamp-rulerTap.time<350 && pointDistance(rulerTap,position)<35) {
+          ruler.vertical=!ruler.vertical;
+          rulerTap=null;
+          draw(false);
+        } else rulerTap={...position,time:event.timeStamp};
+      }
+      rulerDrag=null;
+      return;
+    }
     if (touches.delete(event.pointerId)) {
       const undo = tap.up(event.pointerId, relative(event), event.timeStamp, !commit);
       if (touches.size < 2) pinch = null;
@@ -597,9 +718,10 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
     }
     if (commit) record(event, true);
     const preserve=keepInterruptedPen(draft);
-    const { layer, stroke, replacements, anchor, fromTap } = draft;
+    const { layer, stroke, replacements, anchor, fromTap, ruler: constrained } = draft;
     draft = null;
     hooks.snap('');
+    if (constrained && pointDistance(stroke.points[0],stroke.points.at(-1))*view.scale<2) { draw(false); return; }
     if (stroke?.shape) {
       if (!commit) { draw(false); return; }
       const size=strokeBox(stroke);
@@ -614,15 +736,17 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       for (const [id,parts] of replacements) replacements.set(id,parts.map((part,index)=>index?{...part,id:uid()}:part));
       hooks.edit(layerEdits(hooks.state().page,replacements));
     }
+    if (replacements && event.pointerType!=='mouse') eraserCursor=null;
     draw(!!replacements?.size);
   }
 
   overlay.addEventListener('pointerup', (event) => finish(event, true));
   overlay.addEventListener('pointercancel', (event) => finish(event, false));
   overlay.addEventListener('lostpointercapture', (event) => finish(event, false));
+  overlay.addEventListener('pointerleave', () => { if (!draft) { eraserCursor=null; draw(false); } });
   overlay.addEventListener('wheel', (event) => {
     event.preventDefault();
-    if (draft) return;
+    if (draft || rulerDrag) return;
     const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
     zoom(Math.exp(-delta * .002), relative(event));
   }, { passive: false });
@@ -634,5 +758,13 @@ export function drawingBoard(workspace, base, overlay, paper, hooks) {
       if (entries.length!==selection.size) setSelection(entries);
     }
     draw(true);
-  },fit,zoom,cancel,editSelection,clearSelection:()=>setSelection([]) };
+  },fit,zoom,cancel,editSelection,clearSelection:()=>setSelection([]),
+    showRuler(open) {
+      ruler=open?{...toPage(center(),view),vertical:false}:null;
+      rulerDrag=rulerTap=null;
+      draw(false);
+    },
+    rotateRuler() { if (ruler) { ruler.vertical=!ruler.vertical; draw(false); } },
+    previewEraser() { eraserCursor ??= center(); draw(false); },
+  };
 }

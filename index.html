@@ -16,28 +16,26 @@
 <body>
   <div class="app" id="app" aria-busy="true" inert>
     <header class="topbar">
-      <div class="identity"><img src="./icon-192.png" width="38" height="38" alt=""><span>KITRAS <strong>Sketch</strong></span></div>
-      <div class="document-head">
-        <button class="button quiet recent-trigger" id="recent" type="button" data-icon="folder" aria-label="Gần đây"><span>Gần đây</span></button>
-        <span class="divider" aria-hidden="true"></span>
-        <button class="document-title" id="title" type="button" title="Đổi tên bản phác">Đang mở giấy vẽ…</button>
-      </div>
-      <div class="top-actions">
-        <button class="button primary" id="export" type="button" data-icon="export" disabled><span>Xuất PNG</span></button>
-      </div>
-    </header>
-    <div class="commandbar" aria-label="Thuộc tính bút">
-      <div id="preset-name" class="preset-name">Bút kỹ thuật</div>
-      <div class="swatches" id="swatches" role="group" aria-label="Màu bút"></div>
-      <label class="custom-color" title="Chọn màu khác"><span class="visually-hidden">Chọn màu khác</span><input id="custom-color" type="color" value="#253b55"><span data-icon="plus" aria-hidden="true"></span></label>
-      <span class="divider" aria-hidden="true"></span>
-      <div class="range-ctrl"><label for="pen-size">Cỡ nét</label><input id="pen-size" aria-label="Cỡ nét trên giấy (mm)" type="range" min=".1" max="15" step=".01" value=".35"><label class="size-field"><input id="pen-size-value" type="text" inputmode="decimal" aria-label="Nhập cỡ nét (mm)" value="0,35" maxlength="5" autocomplete="off"><span>mm</span></label></div>
-      <label class="range-ctrl pen-opacity"><span>Độ mờ</span><input id="pen-opacity" type="range" min="5" max="100" value="100"><output id="pen-opacity-value" for="pen-opacity">100%</output></label>
+      <button class="button recent-trigger" id="recent" type="button" data-icon="menu">Menu</button>
       <div class="history">
         <button class="button icon" id="undo" type="button" data-icon="undo" title="Hoàn tác" aria-label="Hoàn tác" disabled></button>
         <button class="button icon" id="redo" type="button" data-icon="redo" title="Làm lại" aria-label="Làm lại" disabled></button>
       </div>
-      <button class="button icon inspector-toggle" id="inspector-toggle" type="button" data-icon="layers" title="Layer và trang" aria-label="Layer và trang" aria-expanded="false"></button>
+    </header>
+    <div class="commandbar" aria-label="Thuộc tính bút">
+      <div class="brush-controls" id="brush-controls">
+      <select id="brush" aria-label="Loại bút"><option value="pen">Technical</option><option value="pencil">Pencil</option><option value="marker">Marker</option></select>
+      <div class="swatches" id="swatches" role="group" aria-label="Màu bút"></div>
+      <label class="custom-color" title="Chọn màu khác"><span class="visually-hidden">Chọn màu khác</span><input id="custom-color" type="color" value="#253b55"><span data-icon="plus" aria-hidden="true"></span></label>
+      <span class="divider" aria-hidden="true"></span>
+      <div class="range-ctrl"><label for="pen-size">Cỡ nét</label><input id="pen-size" aria-label="Cỡ nét trên giấy (mm)" type="range" min=".1" max="15" step=".01" value=".35"><label class="size-field"><input id="pen-size-value" type="text" inputmode="decimal" aria-label="Nhập cỡ nét (mm)" value="0,35" maxlength="5" autocomplete="off"><span>mm</span></label></div>
+      <details class="pen-options"><summary title="Độ mờ bút">Độ mờ</summary><label class="range-ctrl pen-opacity"><span>Độ mờ</span><input id="pen-opacity" type="range" min="5" max="100" value="100"><output id="pen-opacity-value" for="pen-opacity">100%</output></label></details>
+      <select id="line-style" aria-label="Kiểu nét">
+        <option value="solid">━━ Nét liền</option><option value="center">━ · Nét trục</option>
+        <option value="dot">· · Đứt chấm</option><option value="dash">– – Đứt gạch</option>
+      </select>
+      </div>
+      <label id="eraser-controls" class="eraser-controls" hidden><span>Cỡ tẩy</span><input id="eraser-size" type="range" min="2" max="50" step="1" value="12"><output id="eraser-size-value" for="eraser-size">12 mm</output></label>
     </div>
 
     <div class="workspace-grid">
@@ -71,16 +69,18 @@
           <button class="button icon" id="fit" type="button" data-icon="fit" aria-label="Vừa trang" title="Vừa trang"></button>
         </div>
       </main>
-      <aside class="inspector" id="inspector" aria-label="Thiết lập bản phác">
+      <button class="button inspector-toggle" id="inspector-toggle" type="button" data-icon="panel" aria-controls="inspector" aria-expanded="false"><span>Bảng bên</span></button>
+      <aside class="inspector" id="inspector" aria-label="Thiết lập bản phác" hidden>
         <div class="inspector-tabs" role="group" aria-label="Thiết lập">
-          <button type="button" id="tab-layers" data-icon="layers" aria-pressed="true">Layer</button>
-          <button type="button" id="tab-page" data-icon="page" aria-pressed="false">Trang</button>
+          <button type="button" id="tab-page" data-icon="page" aria-pressed="true">Trang</button>
+          <button type="button" id="tab-layers" data-icon="layers" aria-pressed="false">Tờ can</button>
         </div>
+        <div class="inspector-body">
         <section class="inspector-content" id="layers-pane" aria-labelledby="layer-heading">
-          <div class="section-header"><h2 id="layer-heading">Layer bản vẽ</h2><button class="button icon mini" id="add-layer" type="button" data-icon="plus" title="Thêm layer" aria-label="Thêm layer"></button></div>
+          <div class="section-header"><h2 id="layer-heading">Tờ can</h2><button class="button icon mini" id="add-layer" type="button" data-icon="plus" title="Thêm tờ can" aria-label="Thêm tờ can"></button></div>
           <div id="layer-list" class="layer-list"></div>
           <div class="layer-detail">
-            <label class="panel-range"><span>Độ mờ layer</span><output id="layer-opacity-value" for="layer-opacity">100%</output><input id="layer-opacity" aria-label="Độ mờ layer" type="range" min="0" max="100" value="100"></label>
+            <label class="panel-range"><span>Độ mờ tờ can</span><output id="layer-opacity-value" for="layer-opacity">100%</output><input id="layer-opacity" aria-label="Độ mờ tờ can" type="range" min="0" max="100" value="100"></label>
             <div class="layer-actions">
               <button class="button icon mini" id="raise-layer" data-icon="up" type="button" aria-label="Đưa layer lên" title="Đưa layer lên"></button>
               <button class="button icon mini" id="lower-layer" data-icon="down" type="button" aria-label="Đưa layer xuống" title="Đưa layer xuống"></button>
@@ -88,18 +88,20 @@
               <button class="button icon mini remove" id="remove-layer" data-icon="trash" type="button" aria-label="Xóa layer" title="Xóa layer"></button>
             </div>
           </div>
+          <div class="locked-base" id="locked-base" hidden><span data-icon="lock"></span><div><strong id="locked-base-name"></strong><div class="meta">Nền đã khóa</div></div></div>
         </section>
         <section class="inspector-content page-panel" id="page-pane" aria-labelledby="paper-heading" hidden>
           <div class="section-header"><h2 id="paper-heading">Giấy vẽ</h2><span class="meta" id="paper-label"></span></div>
           <label class="toggle-row"><span>Lưới vuông</span><input id="grid" type="checkbox" checked></label>
-          <label class="toggle-row"><span>Vẽ bằng ngón tay</span><input id="fingers" type="checkbox"></label>
           <div class="panel-rule"></div>
           <label class="select-row"><span>Đơn vị thước</span><select id="ruler-unit-select"><option value="mm">mm</option><option value="cm">cm</option></select></label>
           <div class="toggle-row"><span>Tỷ lệ giấy</span><output id="page-scale">1:1</output></div>
           <button class="button outline wide" id="set-scale" type="button" data-icon="ruler">Cân tỷ lệ 2 điểm</button>
           <div class="layer-actions"><button class="button quiet" id="reset-scale" type="button" hidden>Đặt lại tỷ lệ</button><button class="button quiet" id="clear-guides" type="button" hidden>Xóa đường căn</button></div>
           <div class="panel-rule"></div>
-          <div class="section-header"><h2>Ảnh nền</h2></div>
+          <div class="section-header"><h2>Mặt bằng nền</h2></div>
+          <button class="button primary wide" id="import-pdf" data-icon="download" type="button">Nhập PDF làm nền</button>
+          <input id="pdf-file" type="file" accept="application/pdf,.pdf" hidden>
           <button class="button outline wide" id="import-image" data-icon="image" type="button">Thêm ảnh PNG / JPEG</button>
           <input id="raster-file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
           <div id="image-settings" hidden>
@@ -110,36 +112,69 @@
           </div>
           <div class="panel-rule"></div>
           <button class="button quiet" id="save-backup" type="button" data-icon="download">Sao lưu bản phác</button>
-          <button class="button quiet" id="protect-storage" type="button" data-icon="lock">Giữ dữ liệu lâu dài</button>
         </section>
+        </div>
+        <div class="inspector-actions">
+          <button class="button outline" id="import" type="button" data-icon="download">Nhập</button>
+          <button class="button outline" id="export" type="button" data-icon="export" disabled>Xuất</button>
+        </div>
       </aside>
     </div>
 
     <footer class="statusbar">
       <div class="status-item"><span class="status-dot" id="save-dot" aria-hidden="true"></span><span id="save-status" role="status">Đang mở bộ nhớ</span><button class="text-button" id="retry-save" type="button" hidden>Thử lưu lại</button></div>
       <span id="input-hint" class="input-hint">Pencil để vẽ · Chạm hai ngón để hoàn tác</span>
-      <div class="footer-trail"><button class="text-button" id="refresh-app" type="button" hidden>Tải bản mới</button><span class="version">v0.3</span><span class="offline-state" id="offline-state">Đang chuẩn bị offline</span></div>
+      <div class="footer-trail"><button class="text-button" id="refresh-app" type="button" hidden>Tải bản mới</button><span class="version">v0.4</span><span class="offline-state" id="offline-state">Đang chuẩn bị offline</span></div>
     </footer>
   </div>
 
   <dialog id="gallery" aria-labelledby="gallery-heading">
-    <div class="dialog-head"><h2 id="gallery-heading">Gần đây</h2><button class="button icon" data-close="gallery" type="button" data-icon="close" aria-label="Đóng"></button></div>
-    <div class="gallery-actions"><button class="button primary" id="new-page" data-icon="plus" type="button">Vẽ mới</button><button class="button outline" id="recover" data-icon="folder" type="button">Mở tệp KITRAS</button></div>
-    <input id="backup-file" type="file" accept=".kitras,.json,application/json" hidden>
-    <div id="recent-list" class="recent-list"></div>
+    <header class="menu-header"><div class="identity"><img src="./icon-192.png" width="38" height="38" alt=""><span>KITRAS <strong>Sketch</strong></span></div>
+      <div class="menu-current"><button class="document-title" id="title" type="button"></button><button class="button outline" data-close="gallery" id="resume" type="button">Về bản vẽ</button></div>
+    </header>
+    <div class="menu-layout">
+      <section>
+        <div class="section-header menu-section"><h1 id="gallery-heading">Dự án</h1><div class="gallery-actions"><button class="button outline" id="recover" data-icon="folder" type="button">Mở tệp KITRAS</button><button class="button primary" id="new-page" data-icon="plus" type="button">Tạo dự án</button></div></div>
+        <input id="backup-file" type="file" accept=".kitras,.json,application/json" hidden>
+        <div id="recent-list" class="recent-list"></div>
+      </section>
+      <section>
+        <div class="section-header menu-section"><h2>Cài đặt ứng dụng</h2></div>
+        <div class="app-settings">
+          <strong>Mặc định cho dự án mới</strong>
+          <label class="select-row">Khổ giấy<select id="default-format"><option>A4</option><option>A3</option><option>A2</option></select></label>
+          <label class="select-row">Hướng giấy<select id="default-orientation"><option value="landscape">Ngang</option><option value="portrait">Dọc</option></select></label>
+          <label class="select-row">Đơn vị thước<select id="default-unit"><option>mm</option><option>cm</option></select></label>
+          <div class="panel-rule"></div>
+          <label class="toggle-row"><span>Vẽ bằng ngón tay</span><input id="fingers" type="checkbox"></label>
+          <button class="button outline" id="protect-storage" type="button" data-icon="lock">Giữ dữ liệu lâu dài</button>
+        </div>
+      </section>
+    </div>
   </dialog>
 
   <dialog id="new-dialog" aria-labelledby="new-heading">
     <form id="new-form">
-      <div class="dialog-head"><h2 id="new-heading">Bản vẽ mới</h2><button class="button icon" data-close="new-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+      <div class="dialog-head"><h2 id="new-heading">Tạo dự án</h2><button class="button icon" data-close="new-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+      <label class="field-label" for="new-name">Tên dự án</label><input id="new-name" type="text" maxlength="90" placeholder="Ví dụ Bếp căn hộ B07" required>
       <fieldset class="paper-options"><legend>Khổ giấy</legend>
         <label><input type="radio" name="paper" value="A4" checked><strong>A4</strong><span>210 × 297 mm</span></label>
         <label><input type="radio" name="paper" value="A3"><strong>A3</strong><span>297 × 420 mm</span></label>
         <label><input type="radio" name="paper" value="A2"><strong>A2</strong><span>420 × 594 mm</span></label>
       </fieldset>
       <label class="select-row"><span>Hướng giấy</span><select id="new-orientation"><option value="landscape">Ngang</option><option value="portrait">Dọc</option></select></label>
-      <div class="dialog-actions"><button class="button outline" data-close="new-dialog" type="button">Hủy</button><button class="button primary" type="submit">Tạo bản vẽ</button></div>
+      <label class="select-row">Đơn vị thước<select id="new-unit"><option>mm</option><option>cm</option></select></label>
+      <div class="dialog-actions"><button class="button outline" data-close="new-dialog" type="button">Hủy</button><button class="button primary" type="submit">Tạo giấy trắng</button></div>
     </form>
+  </dialog>
+
+  <dialog id="pdf-dialog" aria-labelledby="pdf-heading">
+    <div class="dialog-head"><h2 id="pdf-heading">Nhập PDF làm nền</h2><button class="button icon" data-close="pdf-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <p class="meta pdf-filename" id="pdf-filename"></p>
+    <label class="select-row">Trang PDF<select id="pdf-page" disabled></select></label>
+    <div class="pdf-preview"><canvas id="pdf-preview" aria-label="Xem trước trang PDF"></canvas></div>
+    <p id="pdf-status" role="status"></p>
+    <div class="dialog-actions"><button class="button outline" data-close="pdf-dialog" type="button">Hủy</button><button class="button primary" id="apply-pdf" disabled type="button">Đặt làm nền</button></div>
   </dialog>
 
   <dialog id="scale-dialog" aria-labelledby="scale-heading">
@@ -173,13 +208,13 @@
   </dialog>
 
   <dialog id="export-dialog" aria-labelledby="export-heading">
-    <div class="dialog-head"><h2 id="export-heading">Xuất PNG</h2><button class="button icon" data-close="export-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <div class="dialog-head"><h2 id="export-heading">Xuất bản vẽ</h2><button class="button icon" data-close="export-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
     <div class="export-preview"><canvas id="export-preview" width="240" height="180" aria-label="Xem trước PNG"></canvas></div>
     <label class="toggle-row"><span>Nền giấy trong suốt</span><input id="transparent" type="checkbox"></label>
     <label class="toggle-row"><span>Giữ ảnh nền</span><input id="include-image" type="checkbox" checked></label>
     <label class="toggle-row"><span>Kèm lưới</span><input id="include-grid" type="checkbox"></label>
     <label class="select-row"><span>Kích thước</span><select id="export-size"><option value="1">1200 × 900 px</option><option value="2">2400 × 1800 px</option></select></label>
-    <div class="dialog-actions"><button class="button outline" id="share-png" data-icon="export" type="button" hidden>Chia sẻ</button><button class="button primary" id="download-png" data-icon="download" type="button" disabled>Lưu PNG</button></div>
+    <div class="dialog-actions"><button class="button outline" id="share-png" data-icon="export" type="button" hidden>Chia sẻ PNG</button><button class="button outline" id="download-png" type="button" disabled>Lưu PNG</button><button class="button primary" id="download-pdf" data-icon="download" type="button">Lưu PDF</button></div>
   </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>

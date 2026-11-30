@@ -68,6 +68,7 @@ function pointOn(a,b,t) {
   if (t >= 1-epsilon) return b;
   const next = { x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t };
   if (a.pressure !== undefined || b.pressure !== undefined) next.pressure = (a.pressure ?? .5)*(1-t)+(b.pressure ?? .5)*t;
+  if (a.tilt !== undefined || b.tilt !== undefined) next.tilt = (a.tilt ?? 0)*(1-t)+(b.tilt ?? 0)*t;
   return next;
 }
 

@@ -1,20 +1,21 @@
-import { COLORS, TOOLS, editHistory, makeBackup, makeLayer, makePage, mmPerUnit, normalizePage, paperSize, readBackup, scaleFromPoints, uid } from './model.mjs';
+import { COLORS, LINE_STYLES, PAPER_SIZES, TOOLS, editHistory, makeBackup, makeLayer, makePage, mmPerUnit, normalizePage, paperSize, readBackup, scaleFromPoints, uid } from './model.mjs';
 import { asBlob, drawingBoard, exportCanvas, findHatch, loadImage, readRaster } from './canvas.mjs';
 import { hatchContains } from './hatch.mjs';
 import { precisionOverlay } from './precision.mjs';
 import { paperWidthMm } from './editing.mjs';
 import { pngWithPaper } from './png.mjs';
 import { listPages, openPage, savePage } from './storage.mjs';
-import { starterPage } from './sample.mjs';
 import { icon } from './icons.mjs';
+import { openPdf, pdfBackground, printablePdf, renderPdfPage } from './pdf.mjs';
 
 const $ = (id) => document.getElementById(id);
 const event = (id, type, fn) => $(id).addEventListener(type, fn);
 for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
 for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => $(el.dataset.close).close());
 
-const toolNames = { pen:'Technical',marker:'Marker',ink:'Ink',select:'Chọn nét',line:'Đường thẳng',rectangle:'Chữ nhật',eraser:'Tẩy đoạn',hatch:'Hatch',calibrate:'Tỷ lệ',hand:'Di chuyển' };
-const defaultSettings = () => ({ tool:'pen',lastPen:'pen',fingers:false,snapAngle:true,colors:[],presets:structuredClone(TOOLS) });
+const toolNames = { pen:'Technical',pencil:'Pencil',marker:'Marker',select:'Chọn nét',line:'Đường thẳng',rectangle:'Chữ nhật',eraser:'Tẩy',hatch:'Hatch',calibrate:'Tỷ lệ',hand:'Di chuyển' };
+const defaultSettings = () => ({ tool:'pen',lastPen:'pen',fingers:false,snapAngle:true,colors:[],presets:structuredClone(TOOLS),
+  eraserMm:12,lineStyle:'solid',format:'A3',orientation:'landscape',unit:'mm' });
 const preferencesKey = 'kitras-sketch-v01-preferences';
 function preference() {
   const fallback = defaultSettings();
@@ -26,6 +27,11 @@ function preference() {
     if (fallback.tool === 'calibrate' || fallback.tool === 'hatch') fallback.tool = fallback.lastPen;
     fallback.fingers = saved.fingers === true;
     fallback.snapAngle = saved.snapAngle !== false;
+    if (saved.eraserMm>=2 && saved.eraserMm<=50) fallback.eraserMm=Number(saved.eraserMm);
+    if (Object.hasOwn(LINE_STYLES,saved.lineStyle)) fallback.lineStyle=saved.lineStyle;
+    if (Object.hasOwn(PAPER_SIZES,saved.format)) fallback.format=saved.format;
+    if (saved.orientation==='portrait') fallback.orientation='portrait';
+    if (saved.unit==='cm') fallback.unit='cm';
     const validColor = (color) => typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color);
     if (Array.isArray(saved.colors)) fallback.colors = saved.colors.filter(validColor).slice(0, 4);
     for (const name of Object.keys(TOOLS)) {
@@ -60,6 +66,7 @@ const writeSequence = new Map();
 const number = (value, maximumFractionDigits = 2) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(value);
 let calibrationPoints = [];
 let lastRatio;
+let rulerEnabled = false;
 const thumbnails = new Map();
 
 function remember() {
@@ -84,12 +91,12 @@ const precision = precisionOverlay($('stage'), $('ruler-x'), $('ruler-y'), $('gu
 
 const board = drawingBoard($('stage'), $('base'), $('ink'), $('paper'), {
   state: () => ({ page,image,tool:settings.tool,fingers:settings.fingers,snapAngle:settings.snapAngle,
-    preset:settings.presets[settings.tool] ?? settings.presets.pen }),
+    eraserMm:settings.eraserMm,lineStyle:settings.lineStyle,preset:settings.presets[settings.tool] ?? settings.presets.pen }),
   zoom: (amount) => { $('zoom-value').textContent = `${amount}%`; },
   view: (view,w,h) => precision.viewport(view,w,h),
   undo: () => roll('undo'),
   pick: pickPoint,
-  blocked: () => notice('Layer hiện tại đang khóa, ẩn hoặc có độ mờ 0%. Chọn layer khác để vẽ.'),
+  blocked: () => notice('Tờ can hiện tại đang khóa, ẩn hoặc có độ mờ 0%. Chọn tờ can khác để vẽ.'),
   commit: (id,stroke) => updateLayer(id,(layer)=>({ ...layer,strokes:[...layer.strokes,stroke] }),false),
   edit: (layers) => commit({...page,layers},false),
   selected: (count) => {
@@ -186,6 +193,9 @@ function enter(next, save = false) {
   rasterRequest += 1;
   board.cancel();
   board.clearSelection();
+  setRuler(false);
+  showInspector(false);
+  selectPane(false);
   if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
   history = editHistory(next);
   lastSave = failedPages.has(next.id) ? 'error' : 'saved';
@@ -200,11 +210,21 @@ function enter(next, save = false) {
 
 function renderTools() {
   $('ink').dataset.tool = settings.tool;
-  for (const button of $('toolrail').querySelectorAll('[data-tool]')) button.setAttribute('aria-pressed', button.dataset.tool === settings.tool);
+  for (const button of $('toolrail').querySelectorAll('[data-tool]')) {
+    const selected=button.dataset.tool==='ruler' ? rulerEnabled :
+      button.dataset.tool==='brush' ? Object.hasOwn(TOOLS,settings.tool) : button.dataset.tool===settings.tool;
+    button.setAttribute('aria-pressed',selected);
+  }
   const shape=settings.tool==='line'||settings.tool==='rectangle';
   const preset = settings.presets[shape?'pen':settings.lastPen];
   const drawingTool = Object.hasOwn(TOOLS, settings.tool) || shape;
-  $('preset-name').textContent = toolNames[settings.tool];
+  $('brush-controls').hidden=settings.tool==='eraser';
+  $('eraser-controls').hidden=settings.tool!=='eraser';
+  $('brush').value=settings.lastPen;
+  $('eraser-size').value=settings.eraserMm;
+  $('eraser-size-value').value=number(settings.eraserMm)+' mm';
+  $('line-style').value=settings.lineStyle;
+  $('line-style').hidden=settings.tool!=='pen' && !shape;
   $('pen-size').value = preset.sizeMm;
   $('pen-opacity').value = Math.round(100 * preset.opacity);
   $('pen-size-value').value = number(preset.sizeMm);
@@ -253,6 +273,7 @@ function useTool(tool) {
   remember();
   renderTools();
   renderPointPrompt();
+  if (tool==='eraser') board.previewEraser();
 }
 
 function useColor(color) {
@@ -358,8 +379,12 @@ function renderDocument() {
   $('add-layer').disabled = page.layers.length >= 40;
   const bg = page.background;
   $('image-settings').hidden = !bg;
+  $('locked-base').hidden = !bg;
+  $('import-pdf').lastChild.textContent=bg?.pageNumber?' Đổi PDF nền':' Nhập PDF làm nền';
   if (bg) {
-    $('image-name').textContent = bg.name;
+    const name=bg.pageNumber?bg.name+' · Trang '+bg.pageNumber:bg.name;
+    $('image-name').textContent = name;
+    $('locked-base-name').textContent = name;
     $('image-visible').checked = bg.visible;
     $('image-opacity').value = Math.round(100 * bg.opacity);
     $('image-opacity-value').value = `${Math.round(100 * bg.opacity)}%`;
@@ -408,7 +433,15 @@ function selectPane(layers) {
 
 function showInspector(open) {
   $('inspector').classList.toggle('is-open', open);
+  $('inspector').hidden=!open;
   $('inspector-toggle').setAttribute('aria-expanded', open);
+  $('inspector-toggle').querySelector('span').textContent=open?'Thu gọn':'Bảng bên';
+}
+
+function openMenu() {
+  $('resume').hidden=$('title').hidden=!page;
+  if (!$('gallery').open) $('gallery').showModal();
+  renderGallery();
 }
 
 async function renderGallery() {
@@ -459,7 +492,13 @@ async function renderGallery() {
     });
     return card;
   });
-  $('recent-list').replaceChildren(...cards);
+  if (cards.length) $('recent-list').replaceChildren(...cards);
+  else {
+    const empty=document.createElement('p');
+    empty.className='meta';
+    empty.textContent='Tạo dự án để bắt đầu với một tờ giấy trắng.';
+    $('recent-list').replaceChildren(empty);
+  }
   cards.forEach((card)=>previewObserver.observe(card));
   $('gallery').addEventListener('close',()=>previewObserver.disconnect(),{once:true});
 }
@@ -505,31 +544,59 @@ async function prepareExport() {
   } catch (error) { notice(error.message); }
 }
 
-for (const [tool, label] of Object.entries(toolNames)) {
-  if (tool === 'select' || tool === 'hatch') {
-    const line = document.createElement('div');
-    line.className = 'tool-divider';
-    $('toolrail').append(line);
-  }
-  const button = layerButton(tool === 'calibrate' ? 'ruler' : tool, label, () => {
-    if (tool === 'calibrate' && settings.tool === 'calibrate') useTool(settings.lastPen);
-    else useTool(tool);
-  }, 'tool');
+function toolButton(tool,label,glyph,action) {
+  const button=layerButton(glyph,label,action,'tool');
   button.dataset.tool = tool;
   const span = document.createElement('span');
   span.textContent = label;
   button.append(span);
-  $('toolrail').append(button);
+  return button;
 }
+const rulerButton=toolButton('ruler','Thước','ruler',()=>setRuler(!rulerEnabled));
+rulerButton.title='Thước. Chạm đúp thân thước hoặc dùng R để xoay.';
+rulerButton.setAttribute('aria-keyshortcuts','R');
+function setRuler(open) {
+  rulerEnabled=open;
+  rulerButton.setAttribute('aria-pressed',open);
+  board.showRuler(open);
+}
+const extras=document.createElement('details');
+extras.className='tool-extras';
+const summary=document.createElement('summary');
+summary.textContent='Thêm';
+const extraTools=document.createElement('div');
+for (const tool of ['select','line','rectangle','hatch','hand']) {
+  extraTools.append(toolButton(tool,toolNames[tool],tool,()=>{useTool(tool);extras.open=false}));
+}
+extras.append(summary,extraTools);
+$('toolrail').append(toolButton('brush','Bút','pen',()=>useTool(settings.lastPen)),
+  toolButton('eraser','Tẩy','eraser',()=>useTool('eraser')),rulerButton,extras);
+setRuler(false);
 
-event('recent', 'click', () => { $('gallery').showModal(); renderGallery(); });
-event('new-page', 'click', () => $('new-dialog').showModal());
+event('recent', 'click', openMenu);
+event('gallery','cancel',(e)=>{if (!page) e.preventDefault()});
+event('new-page', 'click', () => {
+  $('new-name').value='';
+  for (const field of $('new-form').elements) if (field.name==='paper') field.checked=field.value===settings.format;
+  $('new-orientation').value=settings.orientation;
+  $('new-unit').value=settings.unit;
+  $('new-dialog').showModal();
+});
 event('new-form', 'submit', (e) => {
   e.preventDefault();
   const format = new FormData(e.currentTarget).get('paper');
+  const title=$('new-name').value.trim();
+  if (!title) { $('new-name').value=''; $('new-name').reportValidity(); return; }
+  const next=makePage(title,format,$('new-orientation').value);
+  next.unit=$('new-unit').value;
+  next.layers[0].name='Ghi chú hiện trường';
   $('new-dialog').close();
-  enter(makePage('Bản phác mới',format,$('new-orientation').value),true);
+  enter(next,true);
 });
+for (const field of ['format','orientation','unit']) {
+  $('default-'+field).value=settings[field];
+  event('default-'+field,'change',(e)=>{settings[field]=e.target.value;remember()});
+}
 event('recover', 'click', () => $('backup-file').click());
 event('backup-file', 'change', async (e) => {
   const [file] = e.target.files;
@@ -541,7 +608,7 @@ event('backup-file', 'change', async (e) => {
     const restored = readBackup(JSON.parse(await file.text()));
     if (restored.background) {
       const restoredImage = await loadImage(restored.background.data);
-      if (Math.max(restoredImage.naturalWidth, restoredImage.naturalHeight) > 2048) throw new Error('Ảnh trong tệp vượt quá 2048 px.');
+      if (Math.max(restoredImage.naturalWidth, restoredImage.naturalHeight) > (restored.background.pageNumber?3400:2048)) throw new Error('Ảnh nền trong tệp vượt giới hạn kích thước.');
     }
     if (request === pageRequest) await enter(restored, true);
   } catch (error) { notice(error instanceof SyntaxError ? 'Tệp KITRAS không đọc được.' : error.message); }
@@ -561,6 +628,14 @@ event('zoom-in', 'click', () => board.zoom(1.25));
 event('zoom-out', 'click', () => board.zoom(.8));
 event('retry-save', 'click', () => enqueueSave(page));
 event('custom-color', 'change', (e) => useColor(e.target.value));
+event('brush','change',(e)=>useTool(e.target.value));
+event('line-style','change',(e)=>{settings.lineStyle=e.target.value;remember()});
+event('eraser-size','input',(e)=>{
+  settings.eraserMm=Number(e.target.value);
+  $('eraser-size-value').value=number(settings.eraserMm)+' mm';
+  board.previewEraser();
+  remember();
+});
 function activePreset() { return settings.presets[settings.tool==='line'||settings.tool==='rectangle'?'pen':settings.lastPen]; }
 event('pen-size','input',(e)=>{ activePreset().sizeMm=Number(e.target.value); $('pen-size-value').value=number(activePreset().sizeMm); remember(); });
 function setTypedSize(value) {
@@ -617,7 +692,7 @@ event('scale-form', 'submit', (e) => {
 });
 event('add-layer', 'click', () => {
   if (page.layers.length >= 40) return;
-  const layer = makeLayer(`Layer ${page.layers.length + 1}`);
+  const layer = makeLayer(`Tờ can ${page.layers.length + 1}`);
   commit({ ...page, layers: [...page.layers, layer], active: layer.id });
 });
 event('layer-opacity', 'input', (e) => { $('layer-opacity-value').value = `${e.target.value}%`; });
@@ -641,6 +716,86 @@ event('confirm-remove', 'click', () => {
   commit({ ...page, layers, active: page.active === removeTarget ? layers.at(-1).id : page.active });
 });
 event('import-image', 'click', () => $('raster-file').click());
+for (const id of ['import','import-pdf']) event(id,'click',()=>$('pdf-file').click());
+let pdfImport;
+function releasePdf(session) {
+  session?.dispose?.().catch(()=>{});
+}
+event('pdf-dialog','close',()=>{
+  const session=pdfImport;
+  pdfImport=undefined;
+  releasePdf(session);
+});
+event('pdf-file','change',async(e)=>{
+  const [file]=e.target.files;
+  e.target.value='';
+  if (!file||!page) return;
+  const session={file,project:page.id,revision:0};
+  releasePdf(pdfImport);
+  pdfImport=session;
+  $('pdf-filename').textContent=file.name;
+  $('pdf-page').replaceChildren();
+  $('pdf-preview').width=0;
+  $('pdf-page').disabled=$('apply-pdf').disabled=true;
+  $('pdf-status').textContent='Đang đọc PDF…';
+  $('pdf-dialog').showModal();
+  try {
+    Object.assign(session,await openPdf(file));
+    if (pdfImport!==session) { releasePdf(session); return; }
+    const options=document.createDocumentFragment();
+    for (let number=1;number<=session.document.numPages;number+=1) {
+      options.append(new Option(number+' / '+session.document.numPages,number));
+    }
+    $('pdf-page').append(options);
+    $('pdf-page').disabled=false;
+    await previewPdf(session);
+  } catch (error) {
+    if (pdfImport===session) $('pdf-status').textContent=error.message;
+  }
+});
+async function previewPdf(session) {
+  const revision=++session.revision;
+  const number=Number($('pdf-page').value);
+  $('apply-pdf').disabled=true;
+  $('pdf-status').textContent='Đang dựng trang…';
+  try {
+    const canvas=document.createElement('canvas');
+    await renderPdfPage(session.document,number,canvas,680);
+    if (pdfImport!==session||revision!==session.revision) return;
+    const preview=$('pdf-preview');
+    preview.width=canvas.width;
+    preview.height=canvas.height;
+    preview.getContext('2d').drawImage(canvas,0,0);
+    $('pdf-status').textContent='';
+    $('apply-pdf').disabled=false;
+  } catch {
+    if (pdfImport===session&&revision===session.revision) $('pdf-status').textContent='Không dựng được trang này.';
+  }
+}
+event('pdf-page','change',()=>previewPdf(pdfImport));
+event('apply-pdf','click',async()=>{
+  const session=pdfImport;
+  const number=Number($('pdf-page').value);
+  $('pdf-page').disabled=$('apply-pdf').disabled=true;
+  $('pdf-status').textContent='Đang đặt mặt bằng…';
+  try {
+    const background=await pdfBackground(session.document,number,session.file.name);
+    const loaded=await loadImage(background.data);
+    if (pdfImport!==session||page.id!==session.project) return;
+    rasterRequest+=1;
+    image=loaded;
+    imageId=background.id;
+    imageLoading=undefined;
+    commit({...page,background,scale:null});
+    $('pdf-dialog').close();
+    selectPane(true);
+    notice('Đã đặt PDF dưới các tờ can.');
+  } catch (error) {
+    if (pdfImport!==session) return;
+    $('pdf-status').textContent=error.message;
+    $('pdf-page').disabled=$('apply-pdf').disabled=false;
+  }
+});
 event('raster-file', 'change', async (e) => {
   const [file] = e.target.files;
   e.target.value = '';
@@ -669,7 +824,7 @@ event('save-backup', 'click', () => {
 event('export', 'click', () => {
   $('include-image').checked = !!page.background?.visible;
   $('include-image').disabled = !$('include-image').checked;
-  $('include-grid').checked = page.grid;
+  $('include-grid').checked = false;
   $('include-grid').disabled = !page.grid;
   const size = paperSize(page);
   for (const option of $('export-size').options) option.textContent = `${Math.round(size.width * Number(option.value))} × ${Math.round(size.height * Number(option.value))} px`;
@@ -682,6 +837,25 @@ event('transparent', 'change', (e) => {
 });
 for (const id of ['export-size', 'include-image', 'include-grid']) event(id, 'change', prepareExport);
 event('download-png', 'click', () => { if (pngFile) { download(pngFile); $('export-dialog').close(); } });
+event('download-pdf','click',async()=>{
+  const button=$('download-pdf');
+  const source=page;
+  const name=filename();
+  const paper=paperSize(source);
+  const withImage=$('include-image').checked;
+  const grid=$('include-grid').checked;
+  button.disabled=true;
+  try {
+    const decoded=withImage&&source.background?.visible ? image??await loadImage(source.background.data) : null;
+    const scale=Math.min(4, paper.mmWidth*300/25.4/paper.width, 4800/Math.max(paper.width,paper.height));
+    const rendered=exportCanvas(source,decoded,{scale,image:withImage,grid});
+    const jpeg=await asBlob(rendered,'image/jpeg',.96);
+    const pdf=printablePdf(jpeg,rendered.width,rendered.height,paper);
+    download(new File([pdf],name+'.pdf',{type:pdf.type}));
+    $('export-dialog').close();
+  } catch (error) { notice(error.message); }
+  finally { button.disabled=false; }
+});
 event('share-png', 'click', async () => {
   try { await navigator.share({ files: [pngFile], title: page.title }); $('export-dialog').close(); }
   catch (error) { if (error.name !== 'AbortError') notice('Không chia sẻ được. Bạn có thể lưu PNG vào Tệp.'); }
@@ -695,8 +869,11 @@ document.addEventListener('keydown', (e) => {
   } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
     e.preventDefault();
     roll('redo');
+  } else if (rulerEnabled && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase()==='r') {
+    board.rotateRuler();
   } else if (e.key === 'Escape') {
     showInspector(false);
+    if (rulerEnabled) setRuler(false);
     if (settings.tool==='select') board.clearSelection();
     if (settings.tool==='line'||settings.tool==='rectangle') board.cancel();
     if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
@@ -711,11 +888,11 @@ async function init() {
     if (pages.length) {
       const initial = await openPage(pages[0].id);
       if (!page) await enter(initial);
-    } else await enter(starterPage(), true);
+    }
   } catch {
-    if (!page) await enter(makePage(), true);
     notice('Không mở được bộ nhớ. Hãy thử lưu lại hoặc sao lưu bản phác.');
   }
+  openMenu();
 }
 
 async function protectStorage() {
