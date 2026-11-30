@@ -1,0 +1,548 @@
+import { COLORS, TOOLS, editHistory, makeBackup, makeLayer, makePage, readBackup } from './model.mjs';
+import { asBlob, drawingBoard, exportCanvas, loadImage, readRaster } from './canvas.mjs';
+import { listPages, openPage, savePage } from './storage.mjs';
+import { starterPage } from './sample.mjs';
+import { icon } from './icons.mjs';
+
+const $ = (id) => document.getElementById(id);
+const event = (id, type, fn) => $(id).addEventListener(type, fn);
+for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
+for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => $(el.dataset.close).close());
+
+const toolNames = { pen: 'Bút', pencil: 'Bút chì', marker: 'Highlight', eraser: 'Tẩy nét', hand: 'Di chuyển' };
+const defaultSettings = () => ({ tool: 'pen', lastPen: 'pen', fingers: false, colors: [], presets: structuredClone(TOOLS) });
+const preferencesKey = 'kitras-sketch-v01-preferences';
+function preference() {
+  const fallback = defaultSettings();
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferencesKey));
+    if (!saved) return fallback;
+    if (Object.hasOwn(toolNames, saved.tool)) fallback.tool = saved.tool;
+    if (Object.hasOwn(TOOLS, saved.lastPen)) fallback.lastPen = saved.lastPen;
+    fallback.fingers = saved.fingers === true;
+    const validColor = (color) => typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color);
+    if (Array.isArray(saved.colors)) fallback.colors = saved.colors.filter(validColor).slice(0, 4);
+    for (const name of Object.keys(TOOLS)) {
+      const preset = saved.presets?.[name];
+      if (preset && validColor(preset.color) && preset.size >= 1 && preset.size <= 60 && preset.opacity >= .05 && preset.opacity <= 1) {
+        Object.assign(fallback.presets[name], { color: preset.color, size: preset.size, opacity: preset.opacity });
+      }
+    }
+  } catch { /* The editor can start with defaults when browser settings are unavailable. */ }
+  return fallback;
+}
+
+const settings = preference();
+let history = null;
+let page = null;
+let image = null;
+let imageId = null;
+let imageLoading;
+let saveChain = Promise.resolve();
+let lastSave = null;
+let pageRequest = 0;
+let rasterRequest = 0;
+let toastTimer;
+let nameAction;
+let removeTarget;
+const failedPages = new Map();
+const writeSequence = new Map();
+
+function remember() {
+  try { localStorage.setItem(preferencesKey, JSON.stringify(settings)); } catch { /* The current session still remembers settings. */ }
+}
+
+function notice(text) {
+  const toast = $('toast');
+  toast.textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2800);
+}
+
+function saveStatus(state, message) {
+  $('save-dot').dataset.state = state;
+  if ($('save-status').textContent !== message) $('save-status').textContent = message;
+  $('retry-save').hidden = state !== 'error' || !page;
+}
+
+const board = drawingBoard($('stage'), $('base'), $('ink'), $('paper'), {
+  state: () => ({ page, image, tool: settings.tool, fingers: settings.fingers, preset: settings.presets[settings.tool] }),
+  zoom: (amount) => { $('zoom-value').textContent = `${amount}%`; },
+  blocked: () => notice('Layer hiện tại đang khóa, ẩn hoặc có độ mờ 0%. Chọn layer khác để vẽ.'),
+  commit: (id, stroke, erased) => updateLayer(id, (layer) => ({ ...layer, strokes: stroke ? [...layer.strokes, stroke] : layer.strokes.filter((item) => !erased.has(item.id)) }), false),
+});
+
+function enqueueSave(current, sourceImage) {
+  const id = current.id;
+  const revision = (writeSequence.get(id) ?? 0) + 1;
+  writeSequence.set(id, revision);
+  if (page?.id === id) {
+    lastSave = 'pending';
+    saveStatus('pending', 'Đang lưu…');
+  }
+  saveChain = saveChain.then(async () => {
+    if (writeSequence.get(id) !== revision) return;
+    try {
+      const decoded = sourceImage ?? (current.background?.visible ? await loadImage(current.background.data) : null);
+      const thumbnail = exportCanvas(current, decoded, { scale: .16 }).toDataURL('image/jpeg', .76);
+      if (writeSequence.get(id) !== revision) return;
+      await savePage({ ...current, updated: Date.now(), thumbnail });
+      if (writeSequence.get(id) !== revision) return;
+      failedPages.delete(id);
+      if (page?.id === id) {
+        lastSave = 'saved';
+        saveStatus('saved', 'Đã lưu trên thiết bị');
+      }
+    } catch {
+      if (writeSequence.get(id) !== revision) return;
+      failedPages.set(id, current);
+      if (page?.id === id) {
+        lastSave = 'error';
+        saveStatus('error', 'Chưa lưu được bản phác');
+      }
+    }
+  });
+  return saveChain;
+}
+
+function refreshImage() {
+  const next = page?.background;
+  if (imageId === (next?.id ?? null)) return imageLoading;
+  image = null;
+  imageLoading = undefined;
+  imageId = next?.id ?? null;
+  board.draw();
+  if (!next) return;
+  imageLoading = loadImage(next.data).then((loaded) => {
+    if (imageId !== next.id) return;
+    image = loaded;
+    board.draw();
+  }).catch((error) => {
+    if (imageId === next.id) notice(error.message);
+  });
+  return imageLoading;
+}
+
+function displayPage(next) {
+  page = next;
+  refreshImage();
+  renderDocument();
+  board.draw();
+}
+
+function commit(next, rerender = true) {
+  if (!history?.push(next)) return;
+  board.cancel();
+  if (rerender) displayPage(next);
+  else {
+    page = next;
+    renderHistory();
+    board.draw();
+  }
+  enqueueSave(next, image);
+}
+
+function roll(direction) {
+  if (!history || (direction === 'undo' ? !history.canUndo : !history.canRedo)) return;
+  board.cancel();
+  displayPage(history[direction]());
+  enqueueSave(page, image);
+}
+
+function updateLayer(id, fn, rerender = true) {
+  if (!page?.layers.some((layer) => layer.id === id)) return;
+  commit({ ...page, layers: page.layers.map((layer) => layer.id === id ? fn(layer) : layer) }, rerender);
+}
+
+function enter(next, save = false) {
+  pageRequest += 1;
+  rasterRequest += 1;
+  board.cancel();
+  history = editHistory(next);
+  lastSave = failedPages.has(next.id) ? 'error' : 'saved';
+  displayPage(next);
+  board.fit();
+  $('gallery').close();
+  $('app').inert = false;
+  $('app').setAttribute('aria-busy', 'false');
+  if (save) return enqueueSave(next, image);
+  else if (lastSave !== 'pending') saveStatus(lastSave, lastSave === 'error' ? 'Chưa lưu được bản phác' : 'Đã lưu trên thiết bị');
+}
+
+function renderTools() {
+  $('ink').dataset.tool = settings.tool;
+  for (const button of $('toolrail').querySelectorAll('[data-tool]')) button.setAttribute('aria-pressed', button.dataset.tool === settings.tool);
+  const preset = settings.presets[settings.lastPen];
+  const drawingTool = Object.hasOwn(TOOLS, settings.tool);
+  $('preset-name').textContent = drawingTool ? preset.label : toolNames[settings.tool];
+  $('pen-size').value = preset.size;
+  $('pen-opacity').value = Math.round(100 * preset.opacity);
+  $('pen-size-value').value = `${preset.size} px`;
+  $('pen-opacity-value').value = `${Math.round(preset.opacity * 100)}%`;
+  $('custom-color').value = preset.color;
+  $('pen-size').disabled = $('pen-opacity').disabled = !drawingTool;
+  $('fingers').checked = settings.fingers;
+  $('input-hint').textContent = settings.fingers ? 'Pencil hoặc ngón tay để vẽ · Hai ngón để điều hướng' : 'Pencil để vẽ · Hai ngón để điều hướng';
+  const colors = [...new Set([...COLORS, ...settings.colors])];
+  const labels = ['Xanh mực', 'Xanh dương', 'Đỏ gạch', 'Vàng', 'Xanh lá', 'Xám tím'];
+  for (const button of $('swatches').querySelectorAll('.swatch')) {
+    if (!colors.includes(button.dataset.color)) button.remove();
+  }
+  colors.forEach((color, i) => {
+    const palette = $('swatches');
+    let button = Array.from(palette.children).find((candidate) => candidate.dataset.color === color);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'swatch';
+      button.style.setProperty('--swatch', color);
+      button.dataset.color = color;
+      button.title = labels[i] ?? color;
+      button.setAttribute('aria-label', `Màu ${labels[i] ?? color}`);
+      button.addEventListener('click', () => useColor(color));
+      palette.append(button);
+    }
+    button.setAttribute('aria-pressed', String(drawingTool && preset.color === color));
+  });
+}
+
+function useTool(tool) {
+  board.cancel();
+  settings.tool = tool;
+  if (Object.hasOwn(TOOLS, tool)) settings.lastPen = tool;
+  remember();
+  renderTools();
+}
+
+function useColor(color) {
+  if (!COLORS.includes(color)) settings.colors = [color, ...settings.colors.filter((item) => item !== color)].slice(0, 4);
+  settings.presets[settings.lastPen].color = color;
+  useTool(settings.lastPen);
+}
+
+function layerButton(name, label, action, style = 'button icon mini') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = style;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = icon(name);
+  button.addEventListener('click', action);
+  return button;
+}
+
+function layerRow(layer) {
+  const row = document.createElement('div');
+  const selected = layer.id === page.active;
+  row.className = `layer-row${selected ? ' selected' : ''}${layer.visible ? '' : ' is-hidden'}`;
+  row.dataset.layer = layer.id;
+  const select = layerButton('layers', layer.name, () => {
+    if (page.active !== layer.id) commit({ ...page, active: layer.id });
+  }, 'layer-select');
+  select.setAttribute('aria-pressed', selected);
+  const name = document.createElement('span');
+  name.textContent = layer.name;
+  select.append(name);
+  const toggle = (field, isSet, choices, labels) => layerButton(choices[Number(isSet)], `${labels[Number(isSet)]} ${layer.name}`, () => updateLayer(layer.id, (current) => ({ ...current, [field]: !current[field] })));
+  const visibility = toggle('visible', layer.visible, ['eyeOff', 'eye'], ['Hiện layer', 'Ẩn layer']);
+  visibility.dataset.control = 'visible';
+  const lock = toggle('locked', layer.locked, ['unlock', 'lock'], ['Khóa layer', 'Mở khóa layer']);
+  lock.dataset.control = 'locked';
+  select.dataset.control = 'select';
+  row.append(select, visibility, lock);
+  return row;
+}
+
+function renderDocument() {
+  const title = document.createElement('span');
+  title.textContent = page.title;
+  $('title').replaceChildren(title);
+  $('title').insertAdjacentHTML('beforeend', icon('edit'));
+  $('title').setAttribute('aria-label', `Đổi tên bản phác ${page.title}`);
+  renderHistory();
+  $('export').disabled = false;
+  $('grid').checked = page.grid;
+  $('add-layer').disabled = page.layers.length >= 40;
+  const bg = page.background;
+  $('image-settings').hidden = !bg;
+  if (bg) {
+    $('image-name').textContent = bg.name;
+    $('image-visible').checked = bg.visible;
+    $('image-opacity').value = Math.round(100 * bg.opacity);
+    $('image-opacity-value').value = `${Math.round(100 * bg.opacity)}%`;
+  }
+  const focused = document.activeElement;
+  const owner = focused?.closest('.layer-row');
+  const rows = [...page.layers].reverse().map(layerRow);
+  $('layer-list').replaceChildren(...rows);
+  if (owner) rows.find((row) => row.dataset.layer === owner.dataset.layer)?.querySelector(`[data-control="${focused.dataset.control}"]`)?.focus({ preventScroll: true });
+  const index = page.layers.findIndex((layer) => layer.id === page.active);
+  const layer = page.layers[index];
+  $('layer-opacity').value = Math.round(layer.opacity * 100);
+  $('layer-opacity-value').value = `${Math.round(layer.opacity * 100)}%`;
+  $('raise-layer').disabled = index === page.layers.length - 1;
+  $('lower-layer').disabled = index === 0;
+  $('remove-layer').disabled = page.layers.length === 1 || layer.locked;
+}
+
+function renderHistory() {
+  $('undo').disabled = !history.canUndo;
+  $('redo').disabled = !history.canRedo;
+}
+
+function changeOrder(direction) {
+  const layers = [...page.layers];
+  const i = layers.findIndex((layer) => layer.id === page.active);
+  if (!layers[i + direction]) return;
+  [layers[i], layers[i + direction]] = [layers[i + direction], layers[i]];
+  commit({ ...page, layers });
+}
+
+function changeName(title, current, onSubmit) {
+  $('name-heading').textContent = title;
+  $('name-input').value = current;
+  nameAction = onSubmit;
+  $('name-dialog').showModal();
+  $('name-input').select();
+}
+
+function selectPane(layers) {
+  $('tab-layers').setAttribute('aria-pressed', layers);
+  $('tab-page').setAttribute('aria-pressed', !layers);
+  $('layers-pane').hidden = !layers;
+  $('page-pane').hidden = layers;
+}
+
+function showInspector(open) {
+  $('inspector').classList.toggle('is-open', open);
+  $('inspector-toggle').setAttribute('aria-expanded', open);
+}
+
+async function renderGallery() {
+  await saveChain;
+  let pages = [];
+  try { pages = await listPages(); } catch { /* Unsaved pages are still visible in the current session. */ }
+  for (const [id, unsaved] of failedPages) pages = [unsaved, ...pages.filter((item) => item.id !== id)];
+  if (page && !pages.some((item) => item.id === page.id)) pages.unshift(page);
+  const date = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium' });
+  const cards = pages.map((item) => {
+    const card = document.createElement('button');
+    card.className = 'recent-card';
+    card.type = 'button';
+    const thumb = document.createElement(item.thumbnail ? 'img' : 'span');
+    if (item.thumbnail) { thumb.src = item.thumbnail; thumb.alt = ''; }
+    else { thumb.className = 'recent-thumb'; thumb.innerHTML = icon('page'); }
+    const name = document.createElement('strong');
+    name.textContent = item.title;
+    const sub = document.createElement('small');
+    sub.textContent = failedPages.has(item.id) ? 'Chưa lưu' : date.format(item.updated);
+    card.append(thumb, name, sub);
+    card.addEventListener('click', async () => {
+      if (item.id === page?.id) { $('gallery').close(); return; }
+      const request = ++pageRequest;
+      try {
+        const next = failedPages.get(item.id) ?? await openPage(item.id);
+        if (request === pageRequest) await enter(next);
+      } catch (error) { notice(error.message); }
+    });
+    return card;
+  });
+  $('recent-list').replaceChildren(...cards);
+}
+
+const filename = () => page.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '') || 'kitras-sketch';
+
+function download(file) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+let pngFile;
+let pngRequest = 0;
+async function prepareExport() {
+  const request = ++pngRequest;
+  pngFile = undefined;
+  $('download-png').disabled = true;
+  $('share-png').hidden = true;
+  const opts = { paper: !$('transparent').checked, image: $('include-image').checked, grid: $('include-grid').checked };
+  const preview = $('export-preview');
+  const ctx = preview.getContext('2d');
+  try {
+    const decoded = opts.image && page.background?.visible ? image ?? await loadImage(page.background.data) : null;
+    if (request !== pngRequest) return;
+    const rendered = exportCanvas(page, decoded, { ...opts, scale: Number($('export-size').value) });
+    ctx.clearRect(0, 0, preview.width, preview.height);
+    ctx.drawImage(rendered, 0, 0, preview.width, preview.height);
+    const name = filename();
+    const blob = await asBlob(rendered);
+    if (request !== pngRequest) return;
+    pngFile = new File([blob], `${name}.png`, { type: 'image/png' });
+    $('download-png').disabled = false;
+    $('share-png').hidden = !navigator.canShare?.({ files: [pngFile] });
+  } catch (error) { notice(error.message); }
+}
+
+for (const [tool, label] of Object.entries(toolNames)) {
+  if (tool === 'hand') {
+    const line = document.createElement('div');
+    line.className = 'tool-divider';
+    $('toolrail').append(line);
+  }
+  const button = layerButton(tool, label, () => useTool(tool), 'tool');
+  button.dataset.tool = tool;
+  const span = document.createElement('span');
+  span.textContent = label;
+  button.append(span);
+  $('toolrail').append(button);
+}
+
+event('recent', 'click', () => { $('gallery').showModal(); renderGallery(); });
+event('new-page', 'click', () => enter(makePage(), true));
+event('recover', 'click', () => $('backup-file').click());
+event('backup-file', 'change', async (e) => {
+  const [file] = e.target.files;
+  e.target.value = '';
+  if (!file) return;
+  const request = ++pageRequest;
+  try {
+    if (file.size > 45_000_000) throw new Error('Tệp KITRAS vượt quá giới hạn 45 MB.');
+    const restored = readBackup(JSON.parse(await file.text()));
+    if (restored.background) {
+      const restoredImage = await loadImage(restored.background.data);
+      if (Math.max(restoredImage.naturalWidth, restoredImage.naturalHeight) > 2048) throw new Error('Ảnh trong tệp vượt quá 2048 px.');
+    }
+    if (request === pageRequest) await enter(restored, true);
+  } catch (error) { notice(error instanceof SyntaxError ? 'Tệp KITRAS không đọc được.' : error.message); }
+});
+event('title', 'click', () => page && changeName('Đổi tên bản phác', page.title, (title) => commit({ ...page, title })));
+event('name-form', 'submit', (e) => {
+  e.preventDefault();
+  const name = $('name-input').value.trim();
+  if (!name) { notice('Nhập tên trước khi lưu.'); return; }
+  $('name-dialog').close();
+  nameAction(name);
+});
+event('undo', 'click', () => roll('undo'));
+event('redo', 'click', () => roll('redo'));
+event('fit', 'click', board.fit);
+event('zoom-in', 'click', () => board.zoom(1.25));
+event('zoom-out', 'click', () => board.zoom(.8));
+event('retry-save', 'click', () => enqueueSave(page, image));
+event('custom-color', 'change', (e) => useColor(e.target.value));
+event('pen-size', 'input', (e) => { settings.presets[settings.lastPen].size = Number(e.target.value); $('pen-size-value').value = `${e.target.value} px`; remember(); });
+event('pen-opacity', 'input', (e) => { settings.presets[settings.lastPen].opacity = Number(e.target.value) / 100; $('pen-opacity-value').value = `${e.target.value}%`; remember(); });
+event('fingers', 'change', (e) => { board.cancel(); settings.fingers = e.target.checked; remember(); renderTools(); });
+event('inspector-toggle', 'click', () => showInspector(!$('inspector').classList.contains('is-open')));
+event('tab-layers', 'click', () => selectPane(true));
+event('tab-page', 'click', () => selectPane(false));
+event('grid', 'change', (e) => commit({ ...page, grid: e.target.checked }));
+event('add-layer', 'click', () => {
+  if (page.layers.length >= 40) return;
+  const layer = makeLayer(`Layer ${page.layers.length + 1}`);
+  commit({ ...page, layers: [...page.layers, layer], active: layer.id });
+});
+event('layer-opacity', 'input', (e) => { $('layer-opacity-value').value = `${e.target.value}%`; });
+event('layer-opacity', 'change', (e) => updateLayer(page.active, (layer) => ({ ...layer, opacity: Number(e.target.value) / 100 })));
+event('raise-layer', 'click', () => changeOrder(1));
+event('lower-layer', 'click', () => changeOrder(-1));
+event('rename-layer', 'click', () => {
+  const layer = page.layers.find((item) => item.id === page.active);
+  changeName('Đổi tên layer', layer.name, (name) => updateLayer(layer.id, (item) => ({ ...item, name })));
+});
+event('remove-layer', 'click', () => {
+  const layer = page.layers.find((item) => item.id === page.active);
+  removeTarget = layer.id;
+  $('remove-message').textContent = `Xóa layer “${layer.name}” và các nét trên layer này? Bạn có thể hoàn tác.`;
+  $('remove-dialog').showModal();
+});
+event('confirm-remove', 'click', () => {
+  $('remove-dialog').close();
+  if (page.layers.length <= 1) return;
+  const layers = page.layers.filter((layer) => layer.id !== removeTarget);
+  commit({ ...page, layers, active: page.active === removeTarget ? layers.at(-1).id : page.active });
+});
+event('import-image', 'click', () => $('raster-file').click());
+event('raster-file', 'change', async (e) => {
+  const [file] = e.target.files;
+  e.target.value = '';
+  if (!file) return;
+  const request = ++rasterRequest;
+  try {
+    const background = await readRaster(file);
+    const loaded = await loadImage(background.data);
+    if (request !== rasterRequest) return;
+    image = loaded;
+    imageId = background.id;
+    imageLoading = undefined;
+    commit({ ...page, background });
+  } catch (error) { notice(error.message); }
+});
+event('image-visible', 'change', (e) => commit({ ...page, background: { ...page.background, visible: e.target.checked } }));
+event('image-opacity', 'input', (e) => { $('image-opacity-value').value = `${e.target.value}%`; });
+event('image-opacity', 'change', (e) => commit({ ...page, background: { ...page.background, opacity: Number(e.target.value) / 100 } }));
+event('remove-image', 'click', () => { rasterRequest += 1; commit({ ...page, background: null }); });
+event('save-backup', 'click', () => {
+  if (!page) return;
+  const { thumbnail, ...editable } = page;
+  download(new File([JSON.stringify(makeBackup(editable))], `${filename()}.kitras`, { type: 'application/json' }));
+});
+
+event('export', 'click', () => {
+  $('include-image').checked = !!page.background?.visible;
+  $('include-image').disabled = !$('include-image').checked;
+  $('include-grid').checked = page.grid;
+  $('include-grid').disabled = !page.grid;
+  $('export-dialog').showModal();
+  prepareExport();
+});
+event('transparent', 'change', (e) => {
+  if (e.target.checked) { $('include-image').checked = false; $('include-grid').checked = false; }
+  prepareExport();
+});
+for (const id of ['export-size', 'include-image', 'include-grid']) event(id, 'change', prepareExport);
+event('download-png', 'click', () => { if (pngFile) { download(pngFile); $('export-dialog').close(); } });
+event('share-png', 'click', async () => {
+  try { await navigator.share({ files: [pngFile], title: page.title }); $('export-dialog').close(); }
+  catch (error) { if (error.name !== 'AbortError') notice('Không chia sẻ được. Bạn có thể lưu PNG vào Tệp.'); }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, textarea, select') || document.querySelector('dialog[open]')) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    roll(e.shiftKey ? 'redo' : 'undo');
+  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    roll('redo');
+  } else if (e.key === 'Escape') showInspector(false);
+});
+
+async function init() {
+  renderTools();
+  try {
+    const pages = await listPages();
+    if (page) return;
+    if (pages.length) {
+      const initial = await openPage(pages[0].id);
+      if (!page) await enter(initial);
+    } else await enter(starterPage(), true);
+  } catch {
+    if (!page) await enter(makePage(), true);
+    notice('Không mở được bộ nhớ. Hãy thử lưu lại hoặc sao lưu bản phác.');
+  }
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    $('offline-state').textContent = 'Sẵn sàng dùng offline';
+  }).catch(() => { $('offline-state').textContent = 'Chưa sẵn sàng offline'; });
+}
+
+init();

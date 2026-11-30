@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f9fafc">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="description" content="Sổ phác thảo nội thất trên iPad. Vẽ, ghi chú và chia sẻ bản phác.">
+  <title>KITRAS Sketch</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <div class="app" id="app" aria-busy="true" inert>
+    <header class="topbar">
+      <div class="identity"><img src="./icon-192.png" width="38" height="38" alt=""><span>KITRAS <strong>Sketch</strong></span></div>
+      <div class="document-head">
+        <button class="button quiet recent-trigger" id="recent" type="button" data-icon="folder" aria-label="Gần đây"><span>Gần đây</span></button>
+        <span class="divider" aria-hidden="true"></span>
+        <button class="document-title" id="title" type="button" title="Đổi tên bản phác">Đang mở giấy vẽ…</button>
+      </div>
+      <div class="top-actions">
+        <button class="button primary" id="export" type="button" data-icon="export" disabled><span>Xuất PNG</span></button>
+      </div>
+    </header>
+    <div class="commandbar" aria-label="Thuộc tính bút">
+      <div id="preset-name" class="preset-name">Bút kỹ thuật</div>
+      <div class="swatches" id="swatches" role="group" aria-label="Màu bút"></div>
+      <label class="custom-color" title="Chọn màu khác"><span class="visually-hidden">Chọn màu khác</span><input id="custom-color" type="color" value="#253b55"><span data-icon="plus" aria-hidden="true"></span></label>
+      <span class="divider" aria-hidden="true"></span>
+      <label class="range-ctrl"><span>Độ dày</span><input id="pen-size" type="range" min="1" max="60" step=".5" value="3"><output id="pen-size-value" for="pen-size">3 px</output></label>
+      <label class="range-ctrl pen-opacity"><span>Độ mờ</span><input id="pen-opacity" type="range" min="5" max="100" value="100"><output id="pen-opacity-value" for="pen-opacity">100%</output></label>
+      <div class="history">
+        <button class="button icon" id="undo" type="button" data-icon="undo" title="Hoàn tác" aria-label="Hoàn tác" disabled></button>
+        <button class="button icon" id="redo" type="button" data-icon="redo" title="Làm lại" aria-label="Làm lại" disabled></button>
+      </div>
+      <button class="button icon inspector-toggle" id="inspector-toggle" type="button" data-icon="layers" title="Layer và trang" aria-label="Layer và trang" aria-expanded="false"></button>
+    </div>
+
+    <div class="workspace-grid">
+      <nav class="toolrail" aria-label="Công cụ vẽ" id="toolrail"></nav>
+      <main class="stage" id="stage" aria-label="Khung vẽ">
+        <div class="paper" id="paper" aria-hidden="true"></div>
+        <canvas id="base" aria-hidden="true"></canvas>
+        <canvas id="ink" aria-label="Giấy vẽ, dùng Apple Pencil hoặc chuột để phác"></canvas>
+        <div class="viewport-controls" aria-label="Góc nhìn">
+          <button class="button icon" id="zoom-out" type="button" data-icon="minus" aria-label="Thu nhỏ" title="Thu nhỏ"></button>
+          <output id="zoom-value" aria-label="Mức zoom">100%</output>
+          <button class="button icon" id="zoom-in" type="button" data-icon="plus" aria-label="Phóng to" title="Phóng to"></button>
+          <span class="divider" aria-hidden="true"></span>
+          <button class="button icon" id="fit" type="button" data-icon="fit" aria-label="Vừa trang" title="Vừa trang"></button>
+        </div>
+      </main>
+      <aside class="inspector" id="inspector" aria-label="Thiết lập bản phác">
+        <div class="inspector-tabs" role="group" aria-label="Thiết lập">
+          <button type="button" id="tab-layers" data-icon="layers" aria-pressed="true">Layer</button>
+          <button type="button" id="tab-page" data-icon="page" aria-pressed="false">Trang</button>
+        </div>
+        <section class="inspector-content" id="layers-pane" aria-labelledby="layer-heading">
+          <div class="section-header"><h2 id="layer-heading">Layer bản vẽ</h2><button class="button icon mini" id="add-layer" type="button" data-icon="plus" title="Thêm layer" aria-label="Thêm layer"></button></div>
+          <div id="layer-list" class="layer-list"></div>
+          <div class="layer-detail">
+            <label class="panel-range"><span>Độ mờ layer</span><output id="layer-opacity-value" for="layer-opacity">100%</output><input id="layer-opacity" aria-label="Độ mờ layer" type="range" min="0" max="100" value="100"></label>
+            <div class="layer-actions">
+              <button class="button icon mini" id="raise-layer" data-icon="up" type="button" aria-label="Đưa layer lên" title="Đưa layer lên"></button>
+              <button class="button icon mini" id="lower-layer" data-icon="down" type="button" aria-label="Đưa layer xuống" title="Đưa layer xuống"></button>
+              <button class="button icon mini" id="rename-layer" data-icon="edit" type="button" aria-label="Đổi tên layer" title="Đổi tên layer"></button>
+              <button class="button icon mini remove" id="remove-layer" data-icon="trash" type="button" aria-label="Xóa layer" title="Xóa layer"></button>
+            </div>
+          </div>
+        </section>
+        <section class="inspector-content page-panel" id="page-pane" aria-labelledby="paper-heading" hidden>
+          <div class="section-header"><h2 id="paper-heading">Giấy vẽ</h2><span class="meta">4:3</span></div>
+          <label class="toggle-row"><span>Lưới vuông</span><input id="grid" type="checkbox" checked></label>
+          <label class="toggle-row"><span>Vẽ bằng ngón tay</span><input id="fingers" type="checkbox"></label>
+          <div class="panel-rule"></div>
+          <div class="section-header"><h2>Ảnh nền</h2></div>
+          <button class="button outline wide" id="import-image" data-icon="image" type="button">Thêm ảnh PNG / JPEG</button>
+          <input id="raster-file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+          <div id="image-settings" hidden>
+            <div class="image-name" id="image-name"></div>
+            <label class="toggle-row"><span>Hiện ảnh nền</span><input id="image-visible" type="checkbox" checked></label>
+            <label class="panel-range"><span>Độ mờ ảnh</span><output id="image-opacity-value" for="image-opacity">80%</output><input id="image-opacity" aria-label="Độ mờ ảnh" type="range" min="0" max="100" value="80"></label>
+            <button class="button quiet" id="remove-image" type="button" data-icon="trash">Bỏ ảnh nền</button>
+          </div>
+          <div class="panel-rule"></div>
+          <button class="button quiet" id="save-backup" type="button" data-icon="download">Sao lưu bản phác</button>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="statusbar">
+      <div class="status-item"><span class="status-dot" id="save-dot" aria-hidden="true"></span><span id="save-status" role="status">Đang mở bộ nhớ</span><button class="text-button" id="retry-save" type="button" hidden>Thử lưu lại</button></div>
+      <span id="input-hint" class="input-hint">Pencil để vẽ · Hai ngón để điều hướng</span>
+      <span class="offline-state" id="offline-state">KITRAS v0.1</span>
+    </footer>
+  </div>
+
+  <dialog id="gallery" aria-labelledby="gallery-heading">
+    <div class="dialog-head"><h2 id="gallery-heading">Gần đây</h2><button class="button icon" data-close="gallery" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <div class="gallery-actions"><button class="button primary" id="new-page" data-icon="plus" type="button">Vẽ mới</button><button class="button outline" id="recover" data-icon="folder" type="button">Mở tệp KITRAS</button></div>
+    <input id="backup-file" type="file" accept=".kitras,.json,application/json" hidden>
+    <div id="recent-list" class="recent-list"></div>
+  </dialog>
+
+  <dialog id="name-dialog" aria-labelledby="name-heading">
+    <form id="name-form"><div class="dialog-head"><h2 id="name-heading">Đổi tên</h2><button class="button icon" data-close="name-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <label class="field-label" for="name-input">Tên</label><input id="name-input" type="text" maxlength="90" required autocomplete="off">
+    <div class="dialog-actions"><button class="button outline" data-close="name-dialog" type="button">Hủy</button><button class="button primary" type="submit">Lưu tên</button></div></form>
+  </dialog>
+
+  <dialog id="remove-dialog" aria-labelledby="remove-heading">
+    <div class="dialog-head"><h2 id="remove-heading">Xóa layer</h2><button class="button icon" data-close="remove-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <p id="remove-message"></p><div class="dialog-actions"><button class="button outline" data-close="remove-dialog" type="button">Hủy</button><button class="button danger" id="confirm-remove" type="button">Xóa layer</button></div>
+  </dialog>
+
+  <dialog id="export-dialog" aria-labelledby="export-heading">
+    <div class="dialog-head"><h2 id="export-heading">Xuất PNG</h2><button class="button icon" data-close="export-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+    <div class="export-preview"><canvas id="export-preview" width="240" height="180" aria-label="Xem trước PNG"></canvas></div>
+    <label class="toggle-row"><span>Nền giấy trong suốt</span><input id="transparent" type="checkbox"></label>
+    <label class="toggle-row"><span>Giữ ảnh nền</span><input id="include-image" type="checkbox" checked></label>
+    <label class="toggle-row"><span>Kèm lưới</span><input id="include-grid" type="checkbox"></label>
+    <label class="select-row"><span>Kích thước</span><select id="export-size"><option value="1">1200 × 900 px</option><option value="2">2400 × 1800 px</option></select></label>
+    <div class="dialog-actions"><button class="button outline" id="share-png" data-icon="export" type="button" hidden>Chia sẻ</button><button class="button primary" id="download-png" data-icon="download" type="button" disabled>Lưu PNG</button></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <noscript>KITRAS Sketch cần JavaScript để vẽ và lưu bản phác.</noscript>
+</body>
+</html>
