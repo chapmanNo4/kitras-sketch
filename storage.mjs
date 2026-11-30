@@ -53,8 +53,8 @@ export async function savePage(page) {
         if (existing.result === undefined) images.put({ id: background.id, data: background.data });
       };
     }
-    const metadata = background ? { id: background.id, name: background.name, opacity: background.opacity, visible: background.visible } : null;
-    pages.put({ ...page, background: metadata });
+    const { data, ...metadata } = background ?? {};
+    pages.put({ ...page, background: background ? metadata : null });
     transaction.oncomplete = resolve;
     transaction.onabort = () => reject(transaction.error ?? new Error('Không lưu được bản phác.'));
   });
