@@ -1,13 +1,13 @@
-const CACHE = 'kitras-sketch-0.1.0-r3';
+const CACHE = 'kitras-sketch-0.2.0-r1';
 const shell = [
   './index.html', './style.css', './app.mjs', './model.mjs', './canvas.mjs', './storage.mjs',
-  './sample.mjs', './icons.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
+  './sample.mjs', './icons.mjs', './precision.mjs', './hatch.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
 ];
 const shellUrls = new Set(shell.map((path) => new URL(path, self.registration.scope).href));
 const entry = new URL('./index.html', self.registration.scope).href;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(shell)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([...shellUrls].map((url) => new Request(url,{ cache:'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((names) => Promise.all(names.filter((name) => name.startsWith('kitras-sketch-') && name !== CACHE).map((name) => caches.delete(name)))).then(() => self.clients.claim()));

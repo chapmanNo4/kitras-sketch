@@ -1,5 +1,7 @@
-import { COLORS, TOOLS, editHistory, makeBackup, makeLayer, makePage, readBackup } from './model.mjs';
-import { asBlob, drawingBoard, exportCanvas, loadImage, readRaster } from './canvas.mjs';
+import { COLORS, TOOLS, editHistory, makeBackup, makeLayer, makePage, mmPerUnit, normalizePage, paperSize, readBackup, scaleFromPoints, uid } from './model.mjs';
+import { asBlob, drawingBoard, exportCanvas, findHatch, loadImage, readRaster } from './canvas.mjs';
+import { hatchContains } from './hatch.mjs';
+import { precisionOverlay } from './precision.mjs';
 import { listPages, openPage, savePage } from './storage.mjs';
 import { starterPage } from './sample.mjs';
 import { icon } from './icons.mjs';
@@ -9,7 +11,7 @@ const event = (id, type, fn) => $(id).addEventListener(type, fn);
 for (const el of document.querySelectorAll('[data-icon]')) el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
 for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => $(el.dataset.close).close());
 
-const toolNames = { pen: 'Bút', pencil: 'Bút chì', marker: 'Highlight', eraser: 'Tẩy nét', hand: 'Di chuyển' };
+const toolNames = { pen: 'Technical', marker: 'Marker', ink: 'Ink', eraser: 'Tẩy nét', hatch: 'Hatch', calibrate: 'Tỷ lệ', hand: 'Di chuyển' };
 const defaultSettings = () => ({ tool: 'pen', lastPen: 'pen', fingers: false, colors: [], presets: structuredClone(TOOLS) });
 const preferencesKey = 'kitras-sketch-v01-preferences';
 function preference() {
@@ -19,12 +21,13 @@ function preference() {
     if (!saved) return fallback;
     if (Object.hasOwn(toolNames, saved.tool)) fallback.tool = saved.tool;
     if (Object.hasOwn(TOOLS, saved.lastPen)) fallback.lastPen = saved.lastPen;
+    if (fallback.tool === 'calibrate' || fallback.tool === 'hatch') fallback.tool = fallback.lastPen;
     fallback.fingers = saved.fingers === true;
     const validColor = (color) => typeof color === 'string' && /^#[a-f0-9]{6}$/i.test(color);
     if (Array.isArray(saved.colors)) fallback.colors = saved.colors.filter(validColor).slice(0, 4);
     for (const name of Object.keys(TOOLS)) {
       const preset = saved.presets?.[name];
-      if (preset && validColor(preset.color) && preset.size >= 1 && preset.size <= 60 && preset.opacity >= .05 && preset.opacity <= 1) {
+      if (preset && validColor(preset.color) && preset.size >= .5 && preset.size <= 60 && preset.opacity >= .05 && preset.opacity <= 1) {
         Object.assign(fallback.presets[name], { color: preset.color, size: preset.size, opacity: preset.opacity });
       }
     }
@@ -47,6 +50,9 @@ let nameAction;
 let removeTarget;
 const failedPages = new Map();
 const writeSequence = new Map();
+const number = (value, maximumFractionDigits = 2) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(value);
+let calibrationPoints = [];
+let lastRatio;
 
 function remember() {
   try { localStorage.setItem(preferencesKey, JSON.stringify(settings)); } catch { /* The current session still remembers settings. */ }
@@ -66,9 +72,14 @@ function saveStatus(state, message) {
   $('retry-save').hidden = state !== 'error' || !page;
 }
 
+const precision = precisionOverlay($('stage'), $('ruler-x'), $('ruler-y'), $('guides'), $('scale-points'), (guides) => commit({ ...page,guides }));
+
 const board = drawingBoard($('stage'), $('base'), $('ink'), $('paper'), {
   state: () => ({ page, image, tool: settings.tool, fingers: settings.fingers, preset: settings.presets[settings.tool] }),
   zoom: (amount) => { $('zoom-value').textContent = `${amount}%`; },
+  view: (view,w,h) => precision.viewport(view,w,h),
+  undo: () => roll('undo'),
+  pick: pickPoint,
   blocked: () => notice('Layer hiện tại đang khóa, ẩn hoặc có độ mờ 0%. Chọn layer khác để vẽ.'),
   commit: (id, stroke, erased) => updateLayer(id, (layer) => ({ ...layer, strokes: stroke ? [...layer.strokes, stroke] : layer.strokes.filter((item) => !erased.has(item.id)) }), false),
 });
@@ -128,6 +139,7 @@ function displayPage(next) {
   page = next;
   refreshImage();
   renderDocument();
+  precision.document(page);
   board.draw();
 }
 
@@ -156,9 +168,11 @@ function updateLayer(id, fn, rerender = true) {
 }
 
 function enter(next, save = false) {
+  next = normalizePage(next);
   pageRequest += 1;
   rasterRequest += 1;
   board.cancel();
+  if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
   history = editHistory(next);
   lastSave = failedPages.has(next.id) ? 'error' : 'saved';
   displayPage(next);
@@ -183,7 +197,7 @@ function renderTools() {
   $('custom-color').value = preset.color;
   $('pen-size').disabled = $('pen-opacity').disabled = !drawingTool;
   $('fingers').checked = settings.fingers;
-  $('input-hint').textContent = settings.fingers ? 'Pencil hoặc ngón tay để vẽ · Hai ngón để điều hướng' : 'Pencil để vẽ · Hai ngón để điều hướng';
+  $('input-hint').textContent = settings.fingers ? 'Pencil hoặc ngón tay để vẽ · Chạm hai ngón để hoàn tác' : 'Pencil để vẽ · Chạm hai ngón để hoàn tác';
   const colors = [...new Set([...COLORS, ...settings.colors])];
   const labels = ['Xanh mực', 'Xanh dương', 'Đỏ gạch', 'Vàng', 'Xanh lá', 'Xám tím'];
   for (const button of $('swatches').querySelectorAll('.swatch')) {
@@ -203,22 +217,69 @@ function renderTools() {
       button.addEventListener('click', () => useColor(color));
       palette.append(button);
     }
-    button.setAttribute('aria-pressed', String(drawingTool && preset.color === color));
+    button.setAttribute('aria-pressed', String((drawingTool || settings.tool === 'hatch') && preset.color === color));
   });
 }
 
 function useTool(tool) {
   board.cancel();
+  if (tool !== 'calibrate' || settings.tool !== 'calibrate') {
+    calibrationPoints = [];
+    precision.points([]);
+  }
   settings.tool = tool;
   if (Object.hasOwn(TOOLS, tool)) settings.lastPen = tool;
   remember();
   renderTools();
+  renderPointPrompt();
 }
 
 function useColor(color) {
   if (!COLORS.includes(color)) settings.colors = [color, ...settings.colors.filter((item) => item !== color)].slice(0, 4);
   settings.presets[settings.lastPen].color = color;
-  useTool(settings.lastPen);
+  if (settings.tool === 'hatch') { remember(); renderTools(); }
+  else useTool(settings.lastPen);
+}
+
+function renderPointPrompt() {
+  const tool = settings.tool;
+  const message = tool === 'calibrate'
+    ? `Chọn điểm ${calibrationPoints.length ? 'thứ hai' : 'thứ nhất'} trên đoạn có kích thước đã biết.`
+    : tool === 'hatch' ? 'Chạm bên trong vùng kín để hatch.' : '';
+  $('tool-instruction').textContent = message;
+  $('tool-message').hidden = !message;
+}
+
+function pickPoint(tool, point) {
+  if (tool === 'calibrate') {
+    if (calibrationPoints.length === 2) return;
+    if (calibrationPoints.length && Math.hypot(point.x-calibrationPoints[0].x,point.y-calibrationPoints[0].y) < 2) {
+      notice('Hai điểm quá gần nhau. Hãy chọn điểm thứ hai cách xa hơn.');
+      return;
+    }
+    calibrationPoints = [...calibrationPoints,point];
+    precision.points(calibrationPoints);
+    renderPointPrompt();
+    if (calibrationPoints.length === 2) {
+      $('scale-distance').value = '';
+      $('scale-unit').value = page.unit;
+      $('scale-error').hidden = true;
+      $('scale-dialog').showModal();
+      $('scale-distance').focus();
+    }
+    return;
+  }
+  const layer = page.layers.find((item) => item.id === page.active);
+  if (layer.locked || !layer.visible || !layer.opacity) {
+    notice('Chọn layer đang hiện và mở khóa để hatch.');
+    return;
+  }
+  const hatch = layer.hatches.find((item) => hatchContains(item,point));
+  const region = hatch ?? findHatch(page,image,point);
+  if (!region) { notice('Không tìm thấy vùng kín. Khép đường bao rồi thử lại.'); return; }
+  const area = region.pixels * mmPerUnit(page) ** 2 / 1_000_000;
+  if (!hatch) updateLayer(layer.id, (current) => ({ ...current, hatches:[...current.hatches,{ ...region,id:uid(),color:settings.presets[settings.lastPen].color }] }));
+  notice(`Diện tích vùng ≈ ${number(area,6)} m²`);
 }
 
 function layerButton(name, label, action, style = 'button icon mini') {
@@ -263,6 +324,15 @@ function renderDocument() {
   renderHistory();
   $('export').disabled = false;
   $('grid').checked = page.grid;
+  $('ruler-unit').textContent = page.unit;
+  $('ruler-unit-select').value = page.unit;
+  const size = paperSize(page);
+  $('paper-label').textContent = page.paper.format === 'legacy' ? '4:3' : `${page.paper.format} · ${size.mmWidth} × ${size.mmHeight} mm`;
+  const ratio = size.width * mmPerUnit(page) / size.mmWidth;
+  lastRatio = ratio >= 1 ? `1:${number(ratio)}` : `${number(1 / ratio)}:1`;
+  $('page-scale').value = lastRatio;
+  $('reset-scale').hidden = page.scale === null;
+  $('clear-guides').hidden = !page.guides.length;
   $('add-layer').disabled = page.layers.length >= 40;
   const bg = page.background;
   $('image-settings').hidden = !bg;
@@ -379,7 +449,9 @@ async function prepareExport() {
     if (request !== pngRequest) return;
     const rendered = exportCanvas(page, decoded, { ...opts, scale: Number($('export-size').value) });
     ctx.clearRect(0, 0, preview.width, preview.height);
-    ctx.drawImage(rendered, 0, 0, preview.width, preview.height);
+    const factor = Math.min(preview.width / rendered.width,preview.height / rendered.height);
+    const w = rendered.width * factor, h = rendered.height * factor;
+    ctx.drawImage(rendered,(preview.width-w)/2,(preview.height-h)/2,w,h);
     const name = filename();
     const blob = await asBlob(rendered);
     if (request !== pngRequest) return;
@@ -390,12 +462,15 @@ async function prepareExport() {
 }
 
 for (const [tool, label] of Object.entries(toolNames)) {
-  if (tool === 'hand') {
+  if (tool === 'hatch' || tool === 'hand') {
     const line = document.createElement('div');
     line.className = 'tool-divider';
     $('toolrail').append(line);
   }
-  const button = layerButton(tool, label, () => useTool(tool), 'tool');
+  const button = layerButton(tool === 'calibrate' ? 'ruler' : tool, label, () => {
+    if (tool === 'calibrate' && settings.tool === 'calibrate') useTool(settings.lastPen);
+    else useTool(tool);
+  }, 'tool');
   button.dataset.tool = tool;
   const span = document.createElement('span');
   span.textContent = label;
@@ -404,7 +479,13 @@ for (const [tool, label] of Object.entries(toolNames)) {
 }
 
 event('recent', 'click', () => { $('gallery').showModal(); renderGallery(); });
-event('new-page', 'click', () => enter(makePage(), true));
+event('new-page', 'click', () => $('new-dialog').showModal());
+event('new-form', 'submit', (e) => {
+  e.preventDefault();
+  const format = new FormData(e.currentTarget).get('paper');
+  $('new-dialog').close();
+  enter(makePage('Bản phác mới',format,$('new-orientation').value),true);
+});
 event('recover', 'click', () => $('backup-file').click());
 event('backup-file', 'change', async (e) => {
   const [file] = e.target.files;
@@ -443,6 +524,27 @@ event('inspector-toggle', 'click', () => showInspector(!$('inspector').classList
 event('tab-layers', 'click', () => selectPane(true));
 event('tab-page', 'click', () => selectPane(false));
 event('grid', 'change', (e) => commit({ ...page, grid: e.target.checked }));
+event('ruler-unit', 'click', () => commit({ ...page,unit:page.unit === 'mm' ? 'cm' : 'mm' }));
+event('ruler-unit-select', 'change', (e) => commit({ ...page,unit:e.target.value }));
+event('set-scale', 'click', () => { showInspector(false); calibrationPoints = []; precision.points([]); useTool('calibrate'); });
+event('reset-scale', 'click', () => commit({ ...page,scale:null }));
+event('clear-guides', 'click', () => commit({ ...page,guides:[] }));
+event('end-point-tool', 'click', () => useTool(settings.lastPen));
+event('scale-dialog', 'close', () => useTool(settings.lastPen));
+event('scale-form', 'submit', (e) => {
+  e.preventDefault();
+  const input = $('scale-distance').value.trim().replace(',','.');
+  const mm = /^[0-9]+(?:\.[0-9]+)?$/.test(input) ? Number(input) * ($('scale-unit').value === 'cm' ? 10 : 1) : NaN;
+  const scale = calibrationPoints.length === 2 ? scaleFromPoints(...calibrationPoints,mm) : null;
+  if (!scale) {
+    $('scale-error').textContent = 'Nhập khoảng cách lớn hơn 0, ví dụ 2400 hoặc 2400,5.';
+    $('scale-error').hidden = false;
+    return;
+  }
+  commit({ ...page,scale });
+  $('scale-dialog').close();
+  notice(`Đã cân tỷ lệ giấy ${lastRatio}`);
+});
 event('add-layer', 'click', () => {
   if (page.layers.length >= 40) return;
   const layer = makeLayer(`Layer ${page.layers.length + 1}`);
@@ -499,6 +601,8 @@ event('export', 'click', () => {
   $('include-image').disabled = !$('include-image').checked;
   $('include-grid').checked = page.grid;
   $('include-grid').disabled = !page.grid;
+  const size = paperSize(page);
+  for (const option of $('export-size').options) option.textContent = `${Math.round(size.width * Number(option.value))} × ${Math.round(size.height * Number(option.value))} px`;
   $('export-dialog').showModal();
   prepareExport();
 });
@@ -521,7 +625,10 @@ document.addEventListener('keydown', (e) => {
   } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
     e.preventDefault();
     roll('redo');
-  } else if (e.key === 'Escape') showInspector(false);
+  } else if (e.key === 'Escape') {
+    showInspector(false);
+    if (settings.tool === 'calibrate' || settings.tool === 'hatch') useTool(settings.lastPen);
+  }
 });
 
 async function init() {
@@ -540,9 +647,12 @@ async function init() {
 }
 
 if ('serviceWorker' in navigator) {
+  const startedWithWorker = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (startedWithWorker) $('refresh-app').hidden = false; });
+  event('refresh-app','click',async () => { await saveChain; if (lastSave === 'error') notice('Sao lưu bản phác trước khi tải lại.'); else location.reload(); });
   navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => {
     $('offline-state').textContent = 'Sẵn sàng dùng offline';
   }).catch(() => { $('offline-state').textContent = 'Chưa sẵn sàng offline'; });
-}
+} else $('offline-state').textContent = 'Chưa sẵn sàng offline';
 
 init();

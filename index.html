@@ -31,7 +31,7 @@
       <div class="swatches" id="swatches" role="group" aria-label="Màu bút"></div>
       <label class="custom-color" title="Chọn màu khác"><span class="visually-hidden">Chọn màu khác</span><input id="custom-color" type="color" value="#253b55"><span data-icon="plus" aria-hidden="true"></span></label>
       <span class="divider" aria-hidden="true"></span>
-      <label class="range-ctrl"><span>Độ dày</span><input id="pen-size" type="range" min="1" max="60" step=".5" value="3"><output id="pen-size-value" for="pen-size">3 px</output></label>
+      <label class="range-ctrl"><span>Cỡ nét</span><input id="pen-size" aria-label="Cỡ nét" type="range" min=".5" max="60" step=".5" value="3"><output id="pen-size-value" for="pen-size">3 px</output></label>
       <label class="range-ctrl pen-opacity"><span>Độ mờ</span><input id="pen-opacity" type="range" min="5" max="100" value="100"><output id="pen-opacity-value" for="pen-opacity">100%</output></label>
       <div class="history">
         <button class="button icon" id="undo" type="button" data-icon="undo" title="Hoàn tác" aria-label="Hoàn tác" disabled></button>
@@ -46,6 +46,12 @@
         <div class="paper" id="paper" aria-hidden="true"></div>
         <canvas id="base" aria-hidden="true"></canvas>
         <canvas id="ink" aria-label="Giấy vẽ, dùng Apple Pencil hoặc chuột để phác"></canvas>
+        <canvas id="ruler-x" class="ruler ruler-x" aria-label="Thước ngang, kéo để tạo đường căn ngang"></canvas>
+        <canvas id="ruler-y" class="ruler ruler-y" aria-label="Thước dọc, kéo để tạo đường căn dọc"></canvas>
+        <button id="ruler-unit" class="ruler-unit" type="button" title="Đổi đơn vị thước">mm</button>
+        <div id="guides" class="guides" aria-label="Đường căn"></div>
+        <div id="scale-points" class="scale-points" aria-hidden="true"></div>
+        <div class="tool-message" id="tool-message" hidden><span id="tool-instruction"></span><button class="button quiet" type="button" id="end-point-tool">Thoát</button></div>
         <div class="viewport-controls" aria-label="Góc nhìn">
           <button class="button icon" id="zoom-out" type="button" data-icon="minus" aria-label="Thu nhỏ" title="Thu nhỏ"></button>
           <output id="zoom-value" aria-label="Mức zoom">100%</output>
@@ -73,9 +79,14 @@
           </div>
         </section>
         <section class="inspector-content page-panel" id="page-pane" aria-labelledby="paper-heading" hidden>
-          <div class="section-header"><h2 id="paper-heading">Giấy vẽ</h2><span class="meta">4:3</span></div>
+          <div class="section-header"><h2 id="paper-heading">Giấy vẽ</h2><span class="meta" id="paper-label"></span></div>
           <label class="toggle-row"><span>Lưới vuông</span><input id="grid" type="checkbox" checked></label>
           <label class="toggle-row"><span>Vẽ bằng ngón tay</span><input id="fingers" type="checkbox"></label>
+          <div class="panel-rule"></div>
+          <label class="select-row"><span>Đơn vị thước</span><select id="ruler-unit-select"><option value="mm">mm</option><option value="cm">cm</option></select></label>
+          <div class="toggle-row"><span>Tỷ lệ giấy</span><output id="page-scale">1:1</output></div>
+          <button class="button outline wide" id="set-scale" type="button" data-icon="ruler">Cân tỷ lệ 2 điểm</button>
+          <div class="layer-actions"><button class="button quiet" id="reset-scale" type="button" hidden>Đặt lại tỷ lệ</button><button class="button quiet" id="clear-guides" type="button" hidden>Xóa đường căn</button></div>
           <div class="panel-rule"></div>
           <div class="section-header"><h2>Ảnh nền</h2></div>
           <button class="button outline wide" id="import-image" data-icon="image" type="button">Thêm ảnh PNG / JPEG</button>
@@ -94,8 +105,8 @@
 
     <footer class="statusbar">
       <div class="status-item"><span class="status-dot" id="save-dot" aria-hidden="true"></span><span id="save-status" role="status">Đang mở bộ nhớ</span><button class="text-button" id="retry-save" type="button" hidden>Thử lưu lại</button></div>
-      <span id="input-hint" class="input-hint">Pencil để vẽ · Hai ngón để điều hướng</span>
-      <span class="offline-state" id="offline-state">KITRAS v0.1</span>
+      <span id="input-hint" class="input-hint">Pencil để vẽ · Chạm hai ngón để hoàn tác</span>
+      <div class="footer-trail"><button class="text-button" id="refresh-app" type="button" hidden>Tải bản mới</button><span class="version">v0.2</span><span class="offline-state" id="offline-state">Đang chuẩn bị offline</span></div>
     </footer>
   </div>
 
@@ -104,6 +115,29 @@
     <div class="gallery-actions"><button class="button primary" id="new-page" data-icon="plus" type="button">Vẽ mới</button><button class="button outline" id="recover" data-icon="folder" type="button">Mở tệp KITRAS</button></div>
     <input id="backup-file" type="file" accept=".kitras,.json,application/json" hidden>
     <div id="recent-list" class="recent-list"></div>
+  </dialog>
+
+  <dialog id="new-dialog" aria-labelledby="new-heading">
+    <form id="new-form">
+      <div class="dialog-head"><h2 id="new-heading">Bản vẽ mới</h2><button class="button icon" data-close="new-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+      <fieldset class="paper-options"><legend>Khổ giấy</legend>
+        <label><input type="radio" name="paper" value="A4" checked><strong>A4</strong><span>210 × 297 mm</span></label>
+        <label><input type="radio" name="paper" value="A3"><strong>A3</strong><span>297 × 420 mm</span></label>
+        <label><input type="radio" name="paper" value="A2"><strong>A2</strong><span>420 × 594 mm</span></label>
+      </fieldset>
+      <label class="select-row"><span>Hướng giấy</span><select id="new-orientation"><option value="landscape">Ngang</option><option value="portrait">Dọc</option></select></label>
+      <div class="dialog-actions"><button class="button outline" data-close="new-dialog" type="button">Hủy</button><button class="button primary" type="submit">Tạo bản vẽ</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="scale-dialog" aria-labelledby="scale-heading">
+    <form id="scale-form">
+      <div class="dialog-head"><h2 id="scale-heading">Cân tỷ lệ</h2><button class="button icon" data-close="scale-dialog" type="button" data-icon="close" aria-label="Đóng"></button></div>
+      <label class="field-label" for="scale-distance">Khoảng cách thực giữa hai điểm</label>
+      <div class="distance-field"><input id="scale-distance" type="text" inputmode="decimal" autocomplete="off" required placeholder="2400"><select id="scale-unit" aria-label="Đơn vị khoảng cách"><option value="mm">mm</option><option value="cm">cm</option></select></div>
+      <p id="scale-error" class="field-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button outline" data-close="scale-dialog" type="button">Hủy</button><button class="button primary" type="submit">Áp dụng</button></div>
+    </form>
   </dialog>
 
   <dialog id="name-dialog" aria-labelledby="name-heading">

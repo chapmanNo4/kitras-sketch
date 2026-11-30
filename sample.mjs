@@ -1,7 +1,7 @@
 import { makeLayer, makePage, uid } from './model.mjs';
 
 export function starterPage() {
-  const page = makePage('Bếp và phòng khách');
+  const page = makePage('Bếp và phòng khách', 'legacy');
   page.id = 'kitras-sample-living-kitchen';
   const walls = makeLayer('Hiện trạng');
   const layout = makeLayer('Phương án');

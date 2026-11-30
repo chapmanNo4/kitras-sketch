@@ -78,7 +78,24 @@ input[type=range] { accent-color: var(--blue); margin: 0; min-height: 35px; }
 #ink { touch-action: none; cursor: crosshair; }
 #ink[data-tool=hand] { cursor: grab; }
 #ink[data-tool=hand]:active { cursor: grabbing; }
-.viewport-controls { position: absolute; z-index: 1; display: flex; align-items: center; bottom: 15px; left: 15px; padding: 1px 4px; border: 1px solid #c6d2e0; border-radius: 10px; background: #fbfcfe; box-shadow: 0 3px 10px #21384c17; color: #314962; }
+#ink[data-tool=hatch], #ink[data-tool=calibrate] { cursor: crosshair; }
+.stage .ruler { z-index: 2; touch-action: none; cursor: crosshair; }
+.stage .ruler-x { width: 100%; height: 26px; bottom: auto; }
+.stage .ruler-y { width: 26px; height: 100%; right: auto; }
+.ruler-unit { position: absolute; z-index: 4; top: 0; left: 0; width: 26px; height: 26px; border: solid #b7c6d7; border-width: 0 1px 1px 0; display: grid; place-content: center; padding: 0; color: #254566; background: #e5edf7; font-size: .65rem; font-weight: 730; }
+.guides, .scale-points { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.guide-line { position: absolute; background: #118dbd; opacity: .82; }
+.guide-line.guide-x { top: 26px; bottom: 0; width: 1px; }
+.guide-line.guide-y { left: 26px; right: 0; height: 1px; }
+.guide-line.dragging { background: #0e6eaa; opacity: 1; }
+.guide-handle { position: absolute; pointer-events: auto; z-index: 1; border: 0; padding: 0; width: 22px; height: 22px; background: transparent; touch-action: none; }
+.guide-handle::after { content: ''; display: block; background: #118dbd; border-radius: 2px; margin: auto; width: 7px; height: 7px; }
+.guide-handle.guide-x { top: 5px; transform: translateX(-50%); cursor: ew-resize; }
+.guide-handle.guide-y { left: 5px; transform: translateY(-50%); cursor: ns-resize; }
+.scale-point { position: absolute; transform: translate(-50%,-50%); border-radius: 50%; width: 23px; height: 23px; display: grid; place-content: center; border: 2px solid white; background: #116398; color: white; font-size: .7rem; font-weight: 700; box-shadow: 0 1px 6px #13294280; }
+.tool-message { position: absolute; z-index: 5; display: flex; gap: 10px; align-items: center; left: 50%; transform: translateX(-50%); top: 37px; width: max-content; max-width: calc(100% - 54px); padding: 0 4px 0 13px; border: 1px solid #a6bed6; border-radius: 8px; box-shadow: 0 4px 12px #24385224; background: #f8fbff; color: #254b72; font-size: .83rem; }
+.tool-message .button { min-height: 35px; padding-inline: 9px; }
+.viewport-controls { position: absolute; z-index: 4; display: flex; align-items: center; bottom: 15px; left: 35px; padding: 1px 4px; border: 1px solid #c6d2e0; border-radius: 10px; background: #fbfcfe; box-shadow: 0 3px 10px #21384c17; color: #314962; }
 .viewport-controls .button { width: 36px; min-height: 39px; }
 .viewport-controls .divider { height: 20px; margin: 0 3px; }
 .viewport-controls output { min-width: 43px; text-align: center; font-variant-numeric: tabular-nums; font-size: .83rem; font-weight: 680; }
@@ -125,6 +142,8 @@ input[type=range] { accent-color: var(--blue); margin: 0; min-height: 35px; }
 .status-dot[data-state=pending] { background: #b37a2c; }
 .text-button { background: none; border: 0; color: #225c98; font-weight: 650; text-decoration: underline; min-height: 32px; }
 .offline-state { white-space: nowrap; }
+.footer-trail { display: flex; align-items: center; gap: 9px; }
+.version { white-space: nowrap; font-weight: 670; }
 
 dialog { border: 1px solid #c7d4e3; border-radius: 14px; padding: 18px 21px 20px; color: var(--ink); box-shadow: 0 22px 85px #172e4d50; width: min(94vw, 430px); max-height: min(90vh, 760px); background: #fcfdfe; }
 dialog::backdrop { background: #162c4c50; }
@@ -142,8 +161,18 @@ dialog::backdrop { background: #162c4c50; }
 .recent-card strong, .recent-card small { display: block; padding: 5px 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-card small { color: var(--muted); }
 .field-label { display: block; font-size: .88rem; color: var(--muted); margin-bottom: 6px; }
-#name-input, select { border: 1px solid #aabdd1; border-radius: 7px; background: #fff; min-height: 42px; padding: 7px 9px; }
+#name-input, #scale-distance, select { border: 1px solid #aabdd1; border-radius: 7px; background: #fff; min-height: 42px; padding: 7px 9px; }
 #name-input { width: 100%; }
+.distance-field { display: flex; gap: 6px; }
+.distance-field input { min-width: 0; flex: 1; }
+.field-error { color: #a43239; font-size: .85rem; }
+.paper-options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; border: 0; padding: 0; margin: 0 0 17px; }
+.paper-options legend { margin-bottom: 8px; font-size: .88rem; color: var(--muted); }
+.paper-options label { position: relative; display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 6px 10px 9px; background: #fff; cursor: pointer; }
+.paper-options label:has(:checked) { background: #e8f0fa; border-color: #749bbc; }
+.paper-options label:focus-within { outline: 2px solid #1b67a5; outline-offset: 2px; }
+.paper-options input { position: absolute; opacity: 0; }
+.paper-options label span { font-size: .69rem; color: var(--muted); }
 .export-preview { display: grid; place-items: center; height: 176px; border-radius: 8px; background: repeating-conic-gradient(#e0e7f0 0% 25%, #f4f7fb 0% 50%) 0 / 16px 16px; margin-bottom: 9px; }
 .export-preview canvas { height: 156px; width: 208px; box-shadow: 0 0 0 1px #8da4bd40; }
 .toast { position: fixed; z-index: 5; bottom: max(48px, calc(env(safe-area-inset-bottom) + 36px)); left: 50%; transform: translateX(-50%); max-width: min(90vw, 490px); padding: 12px 16px; background: #173652; color: white; border-radius: 9px; font-size: .92rem; box-shadow: 0 4px 20px #182e4670; }
@@ -184,5 +213,5 @@ dialog::backdrop { background: #162c4c50; }
   .range-ctrl output { width: 40px; }
   .history .button { width: 36px; min-height: 38px; }
   .inspector-toggle.button { width: 37px; min-height: 38px; }
-  .viewport-controls { left: 8px; bottom: 8px; }
+  .viewport-controls { left: 30px; bottom: 8px; }
 }
